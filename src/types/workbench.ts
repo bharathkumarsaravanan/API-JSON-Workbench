@@ -62,6 +62,16 @@ export const STORAGE_KEYS = {
   HIDE_ANALYTICS: 'api_workbench_hide_analytics',
 } as const;
 
+export type WebRoute = '/' | '/privacy' | '/terms' | '/refunds';
+
+export function normalizeWebRoute(pathname: string): WebRoute {
+  const clean = pathname.replace(/\/+$/, '') || '/';
+  if (clean === '/privacy' || clean === '/terms' || clean === '/refunds') {
+    return clean;
+  }
+  return '/';
+}
+
 export type RuntimeMessage =
   | { type: 'API_WORKBENCH_CAPTURE'; payload: CapturedRequest }
   | { type: 'API_WORKBENCH_GET_BUFFER' }

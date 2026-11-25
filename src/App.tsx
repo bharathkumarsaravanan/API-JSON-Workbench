@@ -20,12 +20,15 @@ import {
   Zap,
 } from 'lucide-react';
 import { ProModal } from './components/ProModal';
-import type {
-  CapturedRequest,
-  MockOverride,
-  PinnedBaseline,
-  ProLicenseState,
-  RuntimeMessage,
+import { StandaloneLayout } from './components/StandaloneLayout';
+import {
+  normalizeWebRoute,
+  type CapturedRequest,
+  type MockOverride,
+  type PinnedBaseline,
+  type ProLicenseState,
+  type RuntimeMessage,
+  type WebRoute,
 } from './types/workbench';
 import {
   buildBaselineKey,
@@ -158,6 +161,14 @@ function ProFeatureGate({
 }
 
 function App() {
+  const isStandaloneWeb =
+    typeof window !== 'undefined' && !window.chrome?.sidePanel;
+  const [webRoute, setWebRoute] = useState<WebRoute>(() =>
+    typeof window !== 'undefined'
+      ? normalizeWebRoute(window.location.pathname)
+      : '/',
+  );
+
   const [requests, setRequests] = useState<CapturedRequest[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<InspectorTab>('payload');
@@ -565,10 +576,33 @@ function App() {
     };
   }, [selectedRequest, activeBaseline]);
 
+  useEffect(() => {
+    if (!isStandaloneWeb) return undefined;
+    const onPopState = () => {
+      setWebRoute(normalizeWebRoute(window.location.pathname));
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => {
+      window.removeEventListener('popstate', onPopState);
+    };
+  }, [isStandaloneWeb]);
+
+  const handleNavigateWebRoute = useCallback((target: WebRoute) => {
+    if (window.location.pathname !== target) {
+      window.history.pushState({}, '', target);
+    }
+    setWebRoute(target);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }, []);
+
   const enabledMockCount = mocks.filter((m) => m.enabled).length;
 
-  return (
-    <div className="flex h-screen w-full flex-col bg-[#09090b] text-[#fafafa]">
+  const workbenchView = (
+    <div
+      className={`flex w-full flex-col bg-[#09090b] text-[#fafafa] ${
+        isStandaloneWeb ? 'h-full' : 'h-screen'
+      }`}
+    >
       {/* Top Bar */}
       <header className="shrink-0 border-b border-[#27272a] bg-[#09090b] px-3 py-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1406,6 +1440,22 @@ function App() {
           </main>
         )}
       </div>
+    </div>
+  );
+
+  return (
+    <>
+      {isStandaloneWeb ? (
+        <StandaloneLayout
+          route={webRoute}
+          isPro={isPro}
+          onNavigate={handleNavigateWebRoute}
+          onOpenProModal={() => setProModalOpen(true)}
+          workbench={workbenchView}
+        />
+      ) : (
+        workbenchView
+      )}
 
       {proModalOpen && (
         <ProModal
@@ -1415,7 +1465,7 @@ function App() {
           onSave={handleSaveProLicense}
         />
       )}
-    </div>
+    </>
   );
 }
 
