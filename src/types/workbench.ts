@@ -14,6 +14,7 @@ export interface CapturedRequest {
   timestamp: number;
   transport?: HttpTransport;
   mocked?: boolean;
+  isMockReplay?: boolean;
 }
 
 export interface MockOverride {
@@ -75,7 +76,29 @@ export function normalizeWebRoute(pathname: string): WebRoute {
   return '/';
 }
 
+export interface ApplyAndReplayPayload {
+  mocks: MockOverride[];
+  targetRequest?: {
+    id?: string;
+    url: string;
+    method: string;
+    requestHeaders?: Record<string, string>;
+    requestBody?: string | null;
+    transport?: HttpTransport;
+  };
+  replay: boolean;
+  forceReplay?: boolean;
+}
+
+export interface ApplyAndReplayResponse {
+  ok: boolean;
+  replayed: boolean;
+  nudged?: boolean;
+  reason?: string;
+}
+
 export type RuntimeMessage =
   | { type: 'API_WORKBENCH_CAPTURE'; payload: CapturedRequest }
   | { type: 'API_WORKBENCH_GET_BUFFER' }
-  | { type: 'API_WORKBENCH_CLEAR_BUFFER' };
+  | { type: 'API_WORKBENCH_CLEAR_BUFFER' }
+  | { type: 'API_WORKBENCH_APPLY_AND_REPLAY'; payload: ApplyAndReplayPayload };

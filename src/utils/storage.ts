@@ -4,6 +4,7 @@ import {
   type PinnedBaseline,
   type ProLicenseState,
 } from '../types/workbench';
+import { IS_DEV_BUILD } from './license';
 
 function hasChromeStorage(): boolean {
   return typeof chrome !== 'undefined' && Boolean(chrome.storage?.local);
@@ -90,7 +91,7 @@ export async function loadProLicense(): Promise<ProLicenseState | null> {
   );
   if (!raw) return null;
   if (typeof raw === 'string') {
-    if (!import.meta.env.DEV) return null;
+    if (!IS_DEV_BUILD) return null;
     const trimmed = raw.trim();
     if (!trimmed) return null;
     return {
@@ -102,7 +103,7 @@ export async function loadProLicense(): Promise<ProLicenseState | null> {
   }
   if (typeof raw === 'object' && typeof raw.licenseKey === 'string' && raw.licenseKey.trim()) {
     if (
-      !import.meta.env.DEV &&
+      !IS_DEV_BUILD &&
       (raw.provider === 'dev-test' || raw.provider === 'custom')
     ) {
       return null;

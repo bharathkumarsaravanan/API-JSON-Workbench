@@ -4,7 +4,7 @@ import tailwindcss from '@tailwindcss/vite';
 import { crx } from '@crxjs/vite-plugin';
 import manifest from './manifest.json' with { type: 'json' };
 
-export default defineConfig({
+export default defineConfig(({ mode }) => ({
   plugins: [
     react(),
     tailwindcss(),
@@ -18,4 +18,7 @@ export default defineConfig({
       },
     }),
   ],
-});
+  build: {
+    outDir: mode === 'devbuild' ? 'dist-dev' : 'dist',
+  },
+}));

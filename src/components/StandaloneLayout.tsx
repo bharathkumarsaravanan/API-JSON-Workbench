@@ -8,7 +8,7 @@ import {
   Shield,
 } from 'lucide-react';
 import type { WebRoute } from '../types/workbench';
-import { DODO_CHECKOUT_URL } from '../utils/license';
+import { DODO_CHECKOUT_URL, IS_DEV_BUILD } from '../utils/license';
 
 interface StandaloneLayoutProps {
   route: WebRoute;
@@ -95,16 +95,23 @@ export function StandaloneLayout({
       <header className="border-b border-[#27272a] bg-[#09090b]">
         <div className="mx-auto flex max-w-6xl flex-col gap-3 px-4 py-5 sm:flex-row sm:items-center sm:justify-between sm:px-6">
           <div>
-            <a
-              href="/"
-              onClick={(e) => handleNavClick(e, '/')}
-              className="inline-flex items-center gap-2 text-[#fafafa] hover:opacity-90"
-            >
-              <Activity className="h-4 w-4 shrink-0" />
-              <h1 className="text-base font-semibold tracking-tight">
-                API &amp; JSON Workbench
-              </h1>
-            </a>
+            <div className="flex items-center gap-2">
+              <a
+                href="/"
+                onClick={(e) => handleNavClick(e, '/')}
+                className="inline-flex items-center gap-2 text-[#fafafa] hover:opacity-90"
+              >
+                <Activity className="h-4 w-4 shrink-0" />
+                <h1 className="text-base font-semibold tracking-tight">
+                  API &amp; JSON Workbench
+                </h1>
+              </a>
+              {IS_DEV_BUILD && (
+                <span className="rounded border border-[#27272a] bg-zinc-900 px-1.5 py-0.5 font-mono text-[10px] text-zinc-300">
+                  [DEV BUILD]
+                </span>
+              )}
+            </div>
             <p className="mt-1 text-xs text-zinc-400">
               Live fetch/XHR inspector, structural schema diffing, and AI
               TypeScript, Zod &amp; chaos mock generation in your Chrome Side

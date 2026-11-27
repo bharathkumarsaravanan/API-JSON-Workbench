@@ -13,6 +13,7 @@ import {
   Pin,
   PinOff,
   Play,
+  RotateCw,
   Search,
   Sparkles,
   Terminal,
@@ -23,6 +24,7 @@ import { ProModal } from './components/ProModal';
 import { StandaloneLayout } from './components/StandaloneLayout';
 import {
   normalizeWebRoute,
+  type ApplyAndReplayResponse,
   type CapturedRequest,
   type MockOverride,
   type PinnedBaseline,
@@ -46,6 +48,7 @@ import {
 } from './utils/gemini';
 import {
   DEV_TEST_LICENSE_KEY,
+  IS_DEV_BUILD,
   validateStoredProLicense,
 } from './utils/license';
 import {
@@ -155,7 +158,7 @@ function ProFeatureGate({
           <KeyRound className="h-3.5 w-3.5" />
           <span>Activate Pro License</span>
         </button>
-        {import.meta.env.DEV && (
+        {IS_DEV_BUILD && (
           <span className="font-mono text-[10px] text-zinc-500">
             Local test key: {DEV_TEST_LICENSE_KEY}
           </span>
@@ -186,12 +189,13 @@ function App() {
   const [proLicense, setProLicense] = useState<ProLicenseState | null>(null);
   const [proModalOpen, setProModalOpen] = useState(false);
 
-  const isPro = Boolean(
-    proLicense?.licenseKey &&
-      (import.meta.env.DEV ||
-        proLicense.provider === 'dodo' ||
-        proLicense.provider === 'lemonsqueezy'),
-  );
+  const isPro =
+    IS_DEV_BUILD ||
+    Boolean(
+      proLicense?.licenseKey &&
+        (proLicense.provider === 'dodo' ||
+          proLicense.provider === 'lemonsqueezy'),
+    );
 
   // Payload & Response tab state
   const [payloadSearch, setPayloadSearch] = useState('');
@@ -216,6 +220,13 @@ function App() {
   const [mockStatusByKey, setMockStatusByKey] = useState<Record<string, number>>(
     {},
   );
+  const [forceMutationReplayByKey, setForceMutationReplayByKey] = useState<
+    Record<string, boolean>
+  >({});
+  const [mockFeedbackByKey, setMockFeedbackByKey] = useState<
+    Record<string, string>
+  >({});
+  const [applyingMock, setApplyingMock] = useState(false);
 
   // Diff tab override baseline key
   const [manualBaselineKey, setManualBaselineKey] = useState<string>('');
@@ -493,40 +504,152 @@ function App() {
     }
   }, [selectedRequest, isPro, effectiveGeminiKey, selectedEndpointKey]);
 
-  const handleToggleMockOverride = useCallback(async () => {
-    if (!selectedRequest) return;
-    if (!isPro) {
-      setProModalOpen(true);
-      return;
-    }
-    const isCurrentlyEnabled = Boolean(currentMock?.enabled);
-    const nextEnabled = !isCurrentlyEnabled;
+  const selectedMethodUpper = selectedRequest
+    ? selectedRequest.method.toUpperCase()
+    : 'GET';
+  const isSafeReplayMethod =
+    selectedMethodUpper === 'GET' || selectedMethodUpper === 'HEAD';
+  const forceMutationReplay = Boolean(
+    forceMutationReplayByKey[selectedEndpointKey],
+  );
+  const canReplaySelected = isSafeReplayMethod || forceMutationReplay;
 
-    const updatedOverride: MockOverride = {
-      id: currentMock?.id ?? `mock-${Date.now()}`,
-      urlPattern: selectedRequest.url,
-      method: selectedRequest.method.toUpperCase(),
-      status: currentMockStatus,
-      headers: { 'content-type': 'application/json' },
-      body: currentMockBody,
-      enabled: nextEnabled,
-      updatedAt: Date.now(),
-    };
+  const handleApplyMock = useCallback(
+    async (options: { replay: boolean; disable?: boolean }) => {
+      if (!selectedRequest) return;
+      if (!isPro) {
+        setProModalOpen(true);
+        return;
+      }
 
-    const nextMocks = currentMock
-      ? mocks.map((m) => (m.id === currentMock.id ? updatedOverride : m))
-      : [...mocks, updatedOverride];
+      setApplyingMock(true);
+      try {
+        const nextEnabled = !options.disable;
+        const updatedOverride: MockOverride = {
+          id: currentMock?.id ?? `mock-${Date.now()}`,
+          urlPattern: selectedRequest.url,
+          method: selectedRequest.method.toUpperCase(),
+          status: currentMockStatus,
+          headers: { 'content-type': 'application/json' },
+          body: currentMockBody,
+          enabled: nextEnabled,
+          updatedAt: Date.now(),
+        };
 
-    setMocks(nextMocks);
-    await saveMocks(nextMocks);
-  }, [
-    selectedRequest,
-    isPro,
-    currentMock,
-    currentMockStatus,
-    currentMockBody,
-    mocks,
-  ]);
+        const nextMocks = currentMock
+          ? mocks.map((m) => (m.id === currentMock.id ? updatedOverride : m))
+          : [...mocks, updatedOverride];
+
+        setMocks(nextMocks);
+        await saveMocks(nextMocks);
+
+        if (options.disable) {
+          if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
+            try {
+              chrome.runtime.sendMessage(
+                {
+                  type: 'API_WORKBENCH_APPLY_AND_REPLAY',
+                  payload: { mocks: nextMocks, replay: false },
+                } satisfies RuntimeMessage,
+                () => {
+                  void chrome.runtime.lastError;
+                },
+              );
+            } catch {
+              // Ignore closed/reloaded extension context
+            }
+          }
+          setMockFeedbackByKey((prev) => ({
+            ...prev,
+            [selectedEndpointKey]: 'Mock override disabled.',
+          }));
+          return;
+        }
+
+        const shouldReplay =
+          options.replay && (isSafeReplayMethod || forceMutationReplay);
+
+        let replayed = false;
+        if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
+          replayed = await new Promise<boolean>((resolve) => {
+            try {
+              chrome.runtime.sendMessage(
+                {
+                  type: 'API_WORKBENCH_APPLY_AND_REPLAY',
+                  payload: {
+                    mocks: nextMocks,
+                    targetRequest: {
+                      id: selectedRequest.id,
+                      url: selectedRequest.url,
+                      method: selectedRequest.method.toUpperCase(),
+                      requestHeaders: selectedRequest.requestHeaders,
+                      requestBody: selectedRequest.requestBody,
+                      transport: selectedRequest.transport,
+                    },
+                    replay: shouldReplay,
+                    forceReplay: !isSafeReplayMethod && forceMutationReplay,
+                  },
+                } satisfies RuntimeMessage,
+                (response?: ApplyAndReplayResponse) => {
+                  if (chrome.runtime.lastError) {
+                    resolve(false);
+                    return;
+                  }
+                  resolve(Boolean(response?.replayed));
+                },
+              );
+            } catch {
+              resolve(false);
+            }
+          });
+        } else if (shouldReplay) {
+          // Standalone webpage / outside-Chrome mock replay preview
+          const replayedCapture: CapturedRequest = {
+            id:
+              typeof crypto !== 'undefined' &&
+              typeof crypto.randomUUID === 'function'
+                ? crypto.randomUUID()
+                : `replay-${Date.now()}`,
+            url: selectedRequest.url,
+            method: selectedRequest.method.toUpperCase(),
+            status: currentMockStatus,
+            statusText: 'Mocked',
+            duration: 1,
+            requestHeaders: selectedRequest.requestHeaders,
+            responseHeaders: { 'content-type': 'application/json' },
+            requestBody: selectedRequest.requestBody,
+            responseBody: currentMockBody,
+            timestamp: Date.now(),
+            transport: selectedRequest.transport ?? 'simulated',
+            mocked: true,
+            isMockReplay: true,
+          };
+          setRequests((prev) => [replayedCapture, ...prev].slice(0, 250));
+          replayed = true;
+        }
+
+        setMockFeedbackByKey((prev) => ({
+          ...prev,
+          [selectedEndpointKey]: replayed
+            ? "Mock active & replayed — if page UI doesn't update automatically, trigger the action or reload."
+            : 'Mock active — trigger the request in the page to test your override.',
+        }));
+      } finally {
+        setApplyingMock(false);
+      }
+    },
+    [
+      selectedRequest,
+      isPro,
+      currentMock,
+      currentMockStatus,
+      currentMockBody,
+      mocks,
+      selectedEndpointKey,
+      isSafeReplayMethod,
+      forceMutationReplay,
+    ],
+  );
 
   const handleUpdateMockBody = useCallback(
     async (nextBody: string) => {
@@ -638,6 +761,11 @@ function App() {
             <span className="truncate text-xs font-semibold tracking-tight">
               API Workbench
             </span>
+            {IS_DEV_BUILD && (
+              <span className="rounded border border-[#27272a] bg-zinc-900 px-1.5 py-0.5 font-mono text-[10px] text-zinc-300">
+                [DEV BUILD]
+              </span>
+            )}
             {enabledMockCount > 0 && isPro && (
               <span className="rounded border border-[#27272a] bg-zinc-900 px-1.5 py-0.5 font-mono text-[10px] text-zinc-300">
                 {enabledMockCount} mock{enabledMockCount > 1 ? 's' : ''}
@@ -780,8 +908,8 @@ function App() {
                           </span>
                           <StatusBadge status={req.status} />
                           {req.mocked && (
-                            <span className="rounded border border-[#27272a] bg-zinc-900 px-1 py-0.5 font-mono text-[9px] uppercase text-zinc-300">
-                              mock
+                            <span className="rounded border border-[#27272a] bg-zinc-900 px-1 py-0.5 font-mono text-[9px] text-zinc-200">
+                              [Mocked]
                             </span>
                           )}
                           {hasBaseline && (
@@ -825,6 +953,11 @@ function App() {
                   {selectedRequest.method}
                 </span>
                 <StatusBadge status={selectedRequest.status} />
+                {selectedRequest.mocked && (
+                  <span className="shrink-0 rounded border border-[#27272a] bg-zinc-900 px-1.5 py-0.5 font-mono text-[10px] text-zinc-200">
+                    [Mocked]
+                  </span>
+                )}
                 <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-zinc-300">
                   {selectedRequest.url}
                 </span>
@@ -1133,9 +1266,14 @@ function App() {
                           <span className="text-xs font-medium">
                             Edge-Case Chaos Mock Override
                           </span>
+                          {currentMock?.enabled && (
+                            <span className="rounded border border-[#27272a] bg-zinc-900 px-1.5 py-0.5 font-mono text-[9px] text-zinc-200">
+                              ACTIVE
+                            </span>
+                          )}
                         </div>
 
-                        <div className="flex items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
                           <label className="flex items-center gap-1 font-mono text-[10px] text-zinc-400">
                             <span>Status</span>
                             <input
@@ -1154,23 +1292,80 @@ function App() {
 
                           <button
                             type="button"
-                            role="switch"
-                            aria-checked={Boolean(currentMock?.enabled)}
-                            onClick={handleToggleMockOverride}
-                            className={`inline-flex items-center gap-1.5 rounded border px-2.5 py-1 text-[11px] font-medium transition-colors ${
-                              currentMock?.enabled
-                                ? 'border-[#fafafa] bg-[#fafafa] text-[#09090b]'
-                                : 'border-[#27272a] bg-[#09090b] text-zinc-300 hover:bg-zinc-900'
+                            disabled={applyingMock || !canReplaySelected}
+                            onClick={() => handleApplyMock({ replay: true })}
+                            title={
+                              canReplaySelected
+                                ? 'Save mock rule, nudge page refetch hooks, and replay safely'
+                                : `Enable "${selectedMethodUpper} replay" below to replay mutating requests`
+                            }
+                            className={`inline-flex items-center gap-1.5 rounded border px-2.5 py-1 text-[11px] font-medium transition-colors disabled:opacity-40 ${
+                              isSafeReplayMethod
+                                ? 'border-[#fafafa] bg-[#fafafa] text-[#09090b] hover:bg-zinc-200'
+                                : 'border-[#27272a] bg-[#09090b] text-zinc-200 hover:bg-zinc-900'
                             }`}
                           >
-                            <span>
-                              {currentMock?.enabled
-                                ? 'Inject Mock Override: ON'
-                                : 'Inject Mock Override'}
-                            </span>
+                            <RotateCw className="h-3 w-3" />
+                            <span>Save &amp; Replay</span>
                           </button>
+
+                          <button
+                            type="button"
+                            disabled={applyingMock}
+                            onClick={() => handleApplyMock({ replay: false })}
+                            className={`inline-flex items-center gap-1.5 rounded border px-2.5 py-1 text-[11px] font-medium transition-colors disabled:opacity-40 ${
+                              !isSafeReplayMethod
+                                ? 'border-[#fafafa] bg-[#fafafa] text-[#09090b] hover:bg-zinc-200'
+                                : 'border-[#27272a] bg-[#09090b] text-zinc-300 hover:bg-zinc-900 hover:text-[#fafafa]'
+                            }`}
+                          >
+                            <span>Save Only</span>
+                          </button>
+
+                          {currentMock?.enabled && (
+                            <button
+                              type="button"
+                              disabled={applyingMock}
+                              onClick={() =>
+                                handleApplyMock({ replay: false, disable: true })
+                              }
+                              className="inline-flex items-center gap-1 rounded border border-[#27272a] bg-[#09090b] px-2 py-1 text-[11px] text-zinc-400 hover:bg-zinc-900 hover:text-[#fafafa] disabled:opacity-40"
+                            >
+                              <span>Disable</span>
+                            </button>
+                          )}
                         </div>
                       </div>
+
+                      {!isSafeReplayMethod && (
+                        <label className="mt-2 flex cursor-pointer items-center gap-2 rounded border border-[#27272a] bg-[#09090b] px-2.5 py-1.5 text-[11px] text-zinc-400">
+                          <input
+                            type="checkbox"
+                            checked={forceMutationReplay}
+                            onChange={(e) =>
+                              setForceMutationReplayByKey((prev) => ({
+                                ...prev,
+                                [selectedEndpointKey]: e.target.checked,
+                              }))
+                            }
+                            className="h-3.5 w-3.5 accent-[#fafafa]"
+                          />
+                          <span>
+                            Opt-in: allow replay for{' '}
+                            <code className="text-zinc-200">
+                              {selectedMethodUpper}
+                            </code>{' '}
+                            (disabled by default to prevent accidental
+                            mutations)
+                          </span>
+                        </label>
+                      )}
+
+                      {mockFeedbackByKey[selectedEndpointKey] && (
+                        <p className="mt-2 rounded border border-[#27272a] bg-[#09090b] px-2.5 py-1.5 text-[11px] text-zinc-300">
+                          {mockFeedbackByKey[selectedEndpointKey]}
+                        </p>
+                      )}
 
                       <div className="mt-2">
                         <div className="mb-1 flex items-center justify-between">

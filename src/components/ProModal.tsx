@@ -8,6 +8,7 @@ import {
   DEV_TEST_LICENSE_KEY,
   DODO_CHECKOUT_URL,
   getDefaultLicenseConfig,
+  IS_DEV_BUILD,
   LEMONSQUEEZY_CHECKOUT_URL,
 } from '../utils/license';
 
@@ -18,14 +19,14 @@ interface ProModalProps {
   onSave: (state: ProLicenseState | null) => Promise<void>;
 }
 
-const AVAILABLE_PROVIDERS: readonly LicenseProvider[] = import.meta.env.DEV
+const AVAILABLE_PROVIDERS: readonly LicenseProvider[] = IS_DEV_BUILD
   ? ['dodo', 'lemonsqueezy', 'custom']
   : ['dodo', 'lemonsqueezy'];
 
 function getProviderLabel(provider: LicenseProvider): string {
   if (provider === 'dodo') return 'Dodo Payments';
   if (provider === 'lemonsqueezy') return 'Lemon Squeezy';
-  return import.meta.env.DEV ? 'Custom Endpoint' : 'Dodo Payments';
+  return IS_DEV_BUILD ? 'Custom Endpoint' : 'Dodo Payments';
 }
 
 export function ProModal({
@@ -38,11 +39,11 @@ export function ProModal({
   const initialProvider: LicenseProvider =
     currentLicense?.provider &&
     currentLicense.provider !== 'dev-test' &&
-    (import.meta.env.DEV || currentLicense.provider !== 'custom')
+    (IS_DEV_BUILD || currentLicense.provider !== 'custom')
       ? currentLicense.provider
       : defaults.provider;
   const initialEndpoint =
-    import.meta.env.DEV &&
+    IS_DEV_BUILD &&
     currentLicense?.endpoint &&
     currentLicense.endpoint !== 'local://dev-test'
       ? currentLicense.endpoint
@@ -184,7 +185,7 @@ export function ProModal({
             </div>
           </div>
 
-          {import.meta.env.DEV && (
+          {IS_DEV_BUILD && (
             <div>
               <label
                 htmlFor="license-endpoint-input"
@@ -233,7 +234,7 @@ export function ProModal({
               >
                 License Key
               </label>
-              {import.meta.env.DEV && (
+              {IS_DEV_BUILD && (
                 <button
                   type="button"
                   onClick={() => {
@@ -255,7 +256,7 @@ export function ProModal({
                 setError(null);
               }}
               placeholder={
-                import.meta.env.DEV
+                IS_DEV_BUILD
                   ? `Enter license key or ${DEV_TEST_LICENSE_KEY}`
                   : 'Enter your license key'
               }
@@ -285,7 +286,7 @@ export function ProModal({
               >
                 Deactivate
               </button>
-            ) : import.meta.env.DEV ? (
+            ) : IS_DEV_BUILD ? (
               <span className="text-[11px] text-zinc-500">
                 Test key: <code className="text-zinc-300">{DEV_TEST_LICENSE_KEY}</code>
               </span>

@@ -21,7 +21,10 @@ export const DEFAULT_LICENSE_ENDPOINTS: Record<LicenseProvider, string> = {
   custom: '',
 };
 
-export const DEV_TEST_LICENSE_KEY = import.meta.env.DEV ? 'PRO-DEV-TEST' : '';
+export const IS_DEV_BUILD =
+  import.meta.env.MODE === 'devbuild' || import.meta.env.DEV;
+
+export const DEV_TEST_LICENSE_KEY = IS_DEV_BUILD ? 'PRO-DEV-TEST' : '';
 
 export interface LicenseActivationResult {
   state: ProLicenseState;
@@ -36,12 +39,12 @@ export function getDefaultLicenseConfig(): {
   const provider: LicenseProvider =
     envProvider === 'lemonsqueezy'
       ? 'lemonsqueezy'
-      : import.meta.env.DEV && envProvider === 'custom'
+      : IS_DEV_BUILD && envProvider === 'custom'
         ? 'custom'
         : 'dodo';
 
   const endpoint =
-    import.meta.env.DEV && import.meta.env.VITE_LICENSE_ENDPOINT?.trim()
+    IS_DEV_BUILD && import.meta.env.VITE_LICENSE_ENDPOINT?.trim()
       ? import.meta.env.VITE_LICENSE_ENDPOINT.trim()
       : DEFAULT_LICENSE_ENDPOINTS[provider];
 
@@ -78,7 +81,7 @@ export async function activateProLicense(params: {
     throw new Error('Please enter a license key.');
   }
 
-  if (import.meta.env.DEV && trimmedKey === DEV_TEST_LICENSE_KEY) {
+  if (IS_DEV_BUILD && trimmedKey === DEV_TEST_LICENSE_KEY) {
     return {
       state: {
         licenseKey: DEV_TEST_LICENSE_KEY,
@@ -92,7 +95,7 @@ export async function activateProLicense(params: {
     };
   }
 
-  if (!import.meta.env.DEV && params.provider === 'custom') {
+  if (!IS_DEV_BUILD && params.provider === 'custom') {
     throw new Error('Custom license endpoints are disabled in production.');
   }
 
@@ -230,13 +233,13 @@ export async function validateStoredProLicense(
   }
 
   if (state.provider === 'dev-test') {
-    if (import.meta.env.DEV && state.licenseKey === DEV_TEST_LICENSE_KEY) {
+    if (IS_DEV_BUILD && state.licenseKey === DEV_TEST_LICENSE_KEY) {
       return { valid: true };
     }
     return { valid: false, reason: 'Development test license is disabled.' };
   }
 
-  if (!import.meta.env.DEV && state.provider === 'custom') {
+  if (!IS_DEV_BUILD && state.provider === 'custom') {
     return { valid: false, reason: 'Custom license endpoint is disabled.' };
   }
 
@@ -274,7 +277,7 @@ export async function validateStoredProLicense(
   }
 
   if (state.provider !== 'dodo') {
-    return { valid: import.meta.env.DEV };
+    return { valid: IS_DEV_BUILD };
   }
 
   const body: Record<string, string> = {

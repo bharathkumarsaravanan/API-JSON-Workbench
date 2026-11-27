@@ -1,6 +1,8 @@
 import {
   BRIDGE_SOURCE,
   INTERCEPTOR_SOURCE,
+  type ApplyAndReplayPayload,
+  type ApplyAndReplayResponse,
   type CapturedRequest,
   type MockOverride,
 } from '../types/workbench';
@@ -19,7 +21,20 @@ interface XhrMeta {
   startTime: number;
 }
 
+interface ReplayableEntry {
+  id: string;
+  key: string;
+  url: string;
+  method: string;
+  headers: Record<string, string>;
+  body: BodyInit | Document | XMLHttpRequestBodyInit | null;
+  credentials?: RequestCredentials;
+  mode?: RequestMode;
+  type: 'fetch' | 'xhr';
+}
+
 const MAX_BODY_CHARS = 512_000;
+const MAX_REPLAY_HISTORY = 50;
 
 function generateId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -203,15 +218,52 @@ function postCaptured(payload: CapturedRequest): void {
   window.__API_WORKBENCH_INTERCEPTOR_LOADED__ = true;
 
   let activeMocks: MockOverride[] = [];
+  const replayHistory: ReplayableEntry[] = [];
+  const replayById = new Map<string, ReplayableEntry>();
+  const replayByKey = new Map<string, ReplayableEntry>();
+  const replayRequestSet = new WeakSet<Request>();
+  const replayXhrSet = new WeakSet<XMLHttpRequest>();
 
-  window.addEventListener('message', (event: MessageEvent) => {
-    if (event.source !== window || !event.data || typeof event.data !== 'object') {
-      return;
+  function recordReplayable(entry: ReplayableEntry): void {
+    replayHistory.unshift(entry);
+    replayById.set(entry.id, entry);
+    replayByKey.set(entry.key, entry);
+    if (replayHistory.length > MAX_REPLAY_HISTORY) {
+      const dropped = replayHistory.splice(MAX_REPLAY_HISTORY);
+      for (const old of dropped) {
+        replayById.delete(old.id);
+        if (replayByKey.get(old.key)?.id === old.id) {
+          replayByKey.delete(old.key);
+        }
+      }
     }
-    if (event.data.source === BRIDGE_SOURCE && event.data.type === 'SYNC_MOCKS') {
-      activeMocks = Array.isArray(event.data.mocks) ? event.data.mocks : [];
+  }
+
+  function findReplayable(
+    target?: ApplyAndReplayPayload['targetRequest'],
+  ): ReplayableEntry | null {
+    if (!target) return null;
+    if (target.id && replayById.has(target.id)) {
+      return replayById.get(target.id) ?? null;
     }
-  });
+    const method = (target.method || 'GET').toUpperCase();
+    const key = `${method}:${target.url}`;
+    if (replayByKey.has(key)) {
+      return replayByKey.get(key) ?? null;
+    }
+    if (target.url && /^https?:\/\//i.test(target.url)) {
+      return {
+        id: target.id || generateId(),
+        key,
+        url: target.url,
+        method,
+        headers: target.requestHeaders ?? {},
+        body: target.requestBody ?? null,
+        type: target.transport === 'xhr' ? 'xhr' : 'fetch',
+      };
+    }
+    return null;
+  }
 
   function findMatchingMock(method: string, url: string): MockOverride | undefined {
     const upperMethod = method.toUpperCase();
@@ -232,6 +284,135 @@ function postCaptured(payload: CapturedRequest): void {
     });
   }
 
+  function executeSafeReplay(
+    entry: ReplayableEntry,
+    forceReplay?: boolean,
+  ): boolean {
+    const method = (entry.method || 'GET').toUpperCase();
+    const isSafeMethod = method === 'GET' || method === 'HEAD';
+    if (!isSafeMethod && !forceReplay) {
+      return false;
+    }
+
+    // Never fire an internal replay unless a mock rule matches synchronously
+    const matchedMock = findMatchingMock(method, entry.url);
+    if (!matchedMock) {
+      return false;
+    }
+
+    if (entry.type === 'xhr') {
+      try {
+        const xhr = new XMLHttpRequest();
+        replayXhrSet.add(xhr);
+        xhr.open(method, entry.url, true);
+        for (const [k, v] of Object.entries(entry.headers)) {
+          try {
+            xhr.setRequestHeader(k, v);
+          } catch {
+            // Ignore forbidden headers
+          }
+        }
+        xhr.send(
+          !isSafeMethod && entry.body !== null
+            ? (entry.body as XMLHttpRequestBodyInit)
+            : null,
+        );
+        return true;
+      } catch {
+        return false;
+      }
+    }
+
+    try {
+      const headers = new Headers();
+      for (const [k, v] of Object.entries(entry.headers)) {
+        try {
+          headers.set(k, v);
+        } catch {
+          // Ignore forbidden headers
+        }
+      }
+      const fetchInit: RequestInit = {
+        method,
+        headers,
+        ...(entry.credentials ? { credentials: entry.credentials } : {}),
+        ...(entry.mode && entry.mode !== 'navigate' ? { mode: entry.mode } : {}),
+        ...(!isSafeMethod && entry.body !== null
+          ? { body: entry.body as BodyInit }
+          : {}),
+      };
+      const replayReq = new Request(entry.url, fetchInit);
+      replayRequestSet.add(replayReq);
+      void window.fetch(replayReq).catch(() => {});
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function postApplyResult(result: ApplyAndReplayResponse): void {
+    try {
+      window.postMessage(
+        {
+          source: INTERCEPTOR_SOURCE,
+          type: 'APPLY_AND_REPLAY_RESULT',
+          payload: result,
+        },
+        '*',
+      );
+    } catch {
+      // Ignore postMessage failures
+    }
+  }
+
+  window.addEventListener('message', (event: MessageEvent) => {
+    if (event.source !== window || !event.data || typeof event.data !== 'object') {
+      return;
+    }
+    if (event.data.source !== BRIDGE_SOURCE) return;
+
+    if (event.data.type === 'SYNC_MOCKS') {
+      activeMocks = Array.isArray(event.data.mocks) ? event.data.mocks : [];
+      return;
+    }
+
+    if (event.data.type === 'API_WORKBENCH_APPLY_AND_REPLAY') {
+      const payload = event.data.payload as ApplyAndReplayPayload | undefined;
+      if (!payload) {
+        postApplyResult({ ok: false, replayed: false, reason: 'missing_payload' });
+        return;
+      }
+
+      if (Array.isArray(payload.mocks)) {
+        activeMocks = payload.mocks;
+      }
+
+      let replayed = false;
+      let nudged = false;
+
+      if (payload.replay) {
+        try {
+          window.dispatchEvent(new Event('focus'));
+          document.dispatchEvent(new Event('visibilitychange'));
+          nudged = true;
+        } catch {
+          nudged = false;
+        }
+
+        const entry = findReplayable(payload.targetRequest);
+        if (entry) {
+          replayed = executeSafeReplay(entry, payload.forceReplay);
+        }
+      }
+
+      postApplyResult({
+        ok: true,
+        replayed,
+        nudged,
+      });
+    }
+  });
+
   // Wrap window.fetch
   const originalFetch = window.fetch.bind(window);
   window.fetch = function patchedFetch(
@@ -241,12 +422,16 @@ function postCaptured(payload: CapturedRequest): void {
     const startTime = performance.now();
     const timestamp = Date.now();
     const id = generateId();
+    const isMockReplay = input instanceof Request && replayRequestSet.has(input);
 
     let url = '';
     let method = 'GET';
     let requestHeaders: Record<string, string> = {};
     let syncRequestBody: string | null = null;
     let asyncRequestBodyPromise: Promise<string | null> | null = null;
+    let replayBody: BodyInit | null = null;
+    let credentials: RequestCredentials | undefined;
+    let mode: RequestMode | undefined;
 
     try {
       const isRequestObj = input instanceof Request;
@@ -259,6 +444,8 @@ function postCaptured(payload: CapturedRequest): void {
       method = (
         init?.method ?? (isRequestObj ? input.method : 'GET')
       ).toUpperCase();
+      credentials = init?.credentials ?? (isRequestObj ? input.credentials : undefined);
+      mode = init?.mode ?? (isRequestObj ? input.mode : undefined);
 
       requestHeaders = {
         ...(isRequestObj ? headersToRecord(input.headers) : {}),
@@ -267,6 +454,7 @@ function postCaptured(payload: CapturedRequest): void {
 
       if (init?.body !== undefined) {
         syncRequestBody = serializeSyncBody(init.body, requestHeaders);
+        replayBody = init.body;
       } else if (isRequestObj && input.body !== null && !input.bodyUsed) {
         if (hasGzipOrCompressedHeader(requestHeaders)) {
           syncRequestBody = BINARY_PLACEHOLDER;
@@ -281,6 +469,20 @@ function postCaptured(payload: CapturedRequest): void {
             syncRequestBody = BINARY_PLACEHOLDER;
           }
         }
+      }
+
+      if (!isMockReplay && url) {
+        recordReplayable({
+          id,
+          key: `${method}:${url}`,
+          url,
+          method,
+          headers: requestHeaders,
+          body: replayBody,
+          credentials,
+          mode,
+          type: 'fetch',
+        });
       }
     } catch {
       // Never let metadata extraction interfere with host page fetch
@@ -320,10 +522,17 @@ function postCaptured(payload: CapturedRequest): void {
           timestamp,
           transport: 'fetch',
           mocked: true,
+          ...(isMockReplay ? { isMockReplay: true } : {}),
         });
       });
 
       return Promise.resolve(mockResponse);
+    }
+
+    if (isMockReplay) {
+      return Promise.reject(
+        new Error('[API Workbench] Mock replay aborted: no matching active mock.'),
+      );
     }
 
     // Call originalFetch synchronously and return its native Promise untouched
@@ -499,10 +708,23 @@ function postCaptured(payload: CapturedRequest): void {
       return originalSend.call(this, body);
     }
 
+    const isMockReplay = replayXhrSet.has(this);
     meta.startTime = performance.now();
     meta.requestBody = serializeSyncBody(body, meta.requestHeaders);
     const timestamp = Date.now();
     const id = generateId();
+
+    if (!isMockReplay) {
+      recordReplayable({
+        id,
+        key: `${meta.method}:${meta.url}`,
+        url: meta.url,
+        method: meta.method,
+        headers: { ...meta.requestHeaders },
+        body: body ?? null,
+        type: 'xhr',
+      });
+    }
 
     const matchedMock = findMatchingMock(meta.method, meta.url);
     if (matchedMock) {
@@ -556,6 +778,7 @@ function postCaptured(payload: CapturedRequest): void {
           timestamp,
           transport: 'xhr',
           mocked: true,
+          ...(isMockReplay ? { isMockReplay: true } : {}),
         });
 
         this.dispatchEvent(new Event('readystatechange'));
@@ -563,6 +786,10 @@ function postCaptured(payload: CapturedRequest): void {
         this.dispatchEvent(new ProgressEvent('loadend'));
       });
 
+      return;
+    }
+
+    if (isMockReplay) {
       return;
     }
 
