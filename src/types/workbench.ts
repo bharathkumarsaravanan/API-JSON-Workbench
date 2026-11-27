@@ -49,9 +49,12 @@ export type LicenseProvider = 'dodo' | 'lemonsqueezy' | 'custom';
 
 export interface ProLicenseState {
   licenseKey: string;
+  licenseKeyInstanceId?: string;
+  productId?: string;
   provider: LicenseProvider | 'dev-test';
   endpoint: string;
   activatedAt: number;
+  lastValidatedAt?: number;
 }
 
 export const STORAGE_KEYS = {

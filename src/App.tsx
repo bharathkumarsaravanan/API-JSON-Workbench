@@ -44,7 +44,10 @@ import {
   generateTypesAndChaosMock,
   type GeminiGenerationResult,
 } from './utils/gemini';
-import { DEV_TEST_LICENSE_KEY } from './utils/license';
+import {
+  DEV_TEST_LICENSE_KEY,
+  validateStoredProLicense,
+} from './utils/license';
 import {
   loadBaselines,
   loadGeminiApiKey,
@@ -152,9 +155,11 @@ function ProFeatureGate({
           <KeyRound className="h-3.5 w-3.5" />
           <span>Activate Pro License</span>
         </button>
-        <span className="font-mono text-[10px] text-zinc-500">
-          Local test key: {DEV_TEST_LICENSE_KEY}
-        </span>
+        {import.meta.env.DEV && (
+          <span className="font-mono text-[10px] text-zinc-500">
+            Local test key: {DEV_TEST_LICENSE_KEY}
+          </span>
+        )}
       </div>
     </div>
   );
@@ -181,7 +186,12 @@ function App() {
   const [proLicense, setProLicense] = useState<ProLicenseState | null>(null);
   const [proModalOpen, setProModalOpen] = useState(false);
 
-  const isPro = Boolean(proLicense?.licenseKey);
+  const isPro = Boolean(
+    proLicense?.licenseKey &&
+      (import.meta.env.DEV ||
+        proLicense.provider === 'dodo' ||
+        proLicense.provider === 'lemonsqueezy'),
+  );
 
   // Payload & Response tab state
   const [payloadSearch, setPayloadSearch] = useState('');
@@ -213,7 +223,24 @@ function App() {
   // Load persisted state and connect to Chrome runtime
   useEffect(() => {
     void loadMocks().then(setMocks);
-    void loadProLicense().then(setProLicense);
+    void loadProLicense().then((loaded) => {
+      setProLicense(loaded);
+      if (loaded) {
+        void validateStoredProLicense(loaded).then((check) => {
+          if (!check.valid) {
+            setProLicense(null);
+            void saveProLicense(null);
+          } else if (loaded.provider === 'dodo' || loaded.provider === 'lemonsqueezy') {
+            const refreshed: ProLicenseState = {
+              ...loaded,
+              lastValidatedAt: Date.now(),
+            };
+            setProLicense(refreshed);
+            void saveProLicense(refreshed);
+          }
+        });
+      }
+    });
     void loadGeminiApiKey().then(setUserGeminiKey);
     void loadBaselines().then(setBaselines);
     void loadHideAnalytics().then(setHideAnalytics);

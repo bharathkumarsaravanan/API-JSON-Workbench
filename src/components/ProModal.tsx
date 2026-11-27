@@ -1,11 +1,14 @@
 import { useState, type FormEvent } from 'react';
-import { Check, KeyRound, ShieldCheck, X } from 'lucide-react';
+import { Check, ExternalLink, KeyRound, ShieldCheck, X } from 'lucide-react';
 import type { LicenseProvider, ProLicenseState } from '../types/workbench';
 import {
   activateProLicense,
+  deactivateStoredProLicense,
   DEFAULT_LICENSE_ENDPOINTS,
   DEV_TEST_LICENSE_KEY,
+  DODO_CHECKOUT_URL,
   getDefaultLicenseConfig,
+  LEMONSQUEEZY_CHECKOUT_URL,
 } from '../utils/license';
 
 interface ProModalProps {
@@ -15,11 +18,15 @@ interface ProModalProps {
   onSave: (state: ProLicenseState | null) => Promise<void>;
 }
 
-const PROVIDER_LABELS: Record<LicenseProvider, string> = {
-  dodo: 'Dodo Payments',
-  lemonsqueezy: 'Lemon Squeezy',
-  custom: 'Custom Endpoint',
-};
+const AVAILABLE_PROVIDERS: readonly LicenseProvider[] = import.meta.env.DEV
+  ? ['dodo', 'lemonsqueezy', 'custom']
+  : ['dodo', 'lemonsqueezy'];
+
+function getProviderLabel(provider: LicenseProvider): string {
+  if (provider === 'dodo') return 'Dodo Payments';
+  if (provider === 'lemonsqueezy') return 'Lemon Squeezy';
+  return import.meta.env.DEV ? 'Custom Endpoint' : 'Dodo Payments';
+}
 
 export function ProModal({
   open,
@@ -29,14 +36,17 @@ export function ProModal({
 }: ProModalProps) {
   const defaults = getDefaultLicenseConfig();
   const initialProvider: LicenseProvider =
-    currentLicense?.provider && currentLicense.provider !== 'dev-test'
+    currentLicense?.provider &&
+    currentLicense.provider !== 'dev-test' &&
+    (import.meta.env.DEV || currentLicense.provider !== 'custom')
       ? currentLicense.provider
       : defaults.provider;
   const initialEndpoint =
+    import.meta.env.DEV &&
     currentLicense?.endpoint &&
     currentLicense.endpoint !== 'local://dev-test'
       ? currentLicense.endpoint
-      : defaults.endpoint;
+      : DEFAULT_LICENSE_ENDPOINTS[initialProvider];
 
   const [provider, setProvider] = useState<LicenseProvider>(initialProvider);
   const [endpoint, setEndpoint] = useState(initialEndpoint);
@@ -82,6 +92,9 @@ export function ProModal({
     setActivating(true);
     setError(null);
     try {
+      if (currentLicense) {
+        await deactivateStoredProLicense(currentLicense);
+      }
       setDraftKey('');
       await onSave(null);
       onClose();
@@ -147,8 +160,14 @@ export function ProModal({
             <span className="mb-1 block text-[11px] font-medium uppercase tracking-wider text-zinc-400">
               Validation Provider
             </span>
-            <div className="grid grid-cols-3 gap-1.5">
-              {(['dodo', 'lemonsqueezy', 'custom'] as const).map((p) => (
+            <div
+              className={`grid gap-1.5 ${
+                AVAILABLE_PROVIDERS.length === 3
+                  ? 'grid-cols-3'
+                  : 'grid-cols-2'
+              }`}
+            >
+              {AVAILABLE_PROVIDERS.map((p) => (
                 <button
                   key={p}
                   type="button"
@@ -159,27 +178,51 @@ export function ProModal({
                       : 'border-[#27272a] bg-zinc-950 text-zinc-300 hover:bg-zinc-900'
                   }`}
                 >
-                  {PROVIDER_LABELS[p]}
+                  {getProviderLabel(p)}
                 </button>
               ))}
             </div>
           </div>
 
-          <div>
-            <label
-              htmlFor="license-endpoint-input"
-              className="mb-1 block text-[11px] font-medium uppercase tracking-wider text-zinc-400"
+          {import.meta.env.DEV && (
+            <div>
+              <label
+                htmlFor="license-endpoint-input"
+                className="mb-1 block text-[11px] font-medium uppercase tracking-wider text-zinc-400"
+              >
+                Activation Endpoint URL
+              </label>
+              <input
+                id="license-endpoint-input"
+                type="url"
+                value={endpoint}
+                readOnly={provider === 'dodo'}
+                onChange={(e) => setEndpoint(e.target.value)}
+                placeholder="https://live.dodopayments.com/licenses/activate"
+                className={`w-full rounded border border-[#27272a] bg-zinc-950 px-2.5 py-1.5 font-mono text-[11px] focus:border-zinc-500 focus:outline-none ${
+                  provider === 'dodo' ? 'text-zinc-400' : 'text-[#fafafa]'
+                } placeholder:text-zinc-600`}
+              />
+            </div>
+          )}
+
+          <div className="flex items-center justify-between rounded border border-[#27272a] bg-zinc-950 px-2.5 py-2 text-[11px]">
+            <span className="text-zinc-400">
+              Need a license key? ($15 lifetime)
+            </span>
+            <a
+              href={
+                provider === 'lemonsqueezy' && LEMONSQUEEZY_CHECKOUT_URL
+                  ? LEMONSQUEEZY_CHECKOUT_URL
+                  : DODO_CHECKOUT_URL
+              }
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 font-medium text-[#fafafa] underline decoration-zinc-600 underline-offset-2 hover:decoration-[#fafafa]"
             >
-              Activation Endpoint URL
-            </label>
-            <input
-              id="license-endpoint-input"
-              type="url"
-              value={endpoint}
-              onChange={(e) => setEndpoint(e.target.value)}
-              placeholder="https://live.dodopayments.com/licenses/activate"
-              className="w-full rounded border border-[#27272a] bg-zinc-950 px-2.5 py-1.5 font-mono text-[11px] text-[#fafafa] placeholder:text-zinc-600 focus:border-zinc-500 focus:outline-none"
-            />
+              <span>Buy Pro</span>
+              <ExternalLink className="h-3 w-3" />
+            </a>
           </div>
 
           <div>
@@ -190,16 +233,18 @@ export function ProModal({
               >
                 License Key
               </label>
-              <button
-                type="button"
-                onClick={() => {
-                  setDraftKey(DEV_TEST_LICENSE_KEY);
-                  setError(null);
-                }}
-                className="font-mono text-[10px] text-zinc-400 underline decoration-zinc-700 underline-offset-2 hover:text-[#fafafa]"
-              >
-                Use {DEV_TEST_LICENSE_KEY}
-              </button>
+              {import.meta.env.DEV && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDraftKey(DEV_TEST_LICENSE_KEY);
+                    setError(null);
+                  }}
+                  className="font-mono text-[10px] text-zinc-400 underline decoration-zinc-700 underline-offset-2 hover:text-[#fafafa]"
+                >
+                  Use {DEV_TEST_LICENSE_KEY}
+                </button>
+              )}
             </div>
             <input
               id="pro-license-input"
@@ -209,7 +254,11 @@ export function ProModal({
                 setDraftKey(e.target.value);
                 setError(null);
               }}
-              placeholder={`Enter license key or ${DEV_TEST_LICENSE_KEY}`}
+              placeholder={
+                import.meta.env.DEV
+                  ? `Enter license key or ${DEV_TEST_LICENSE_KEY}`
+                  : 'Enter your license key'
+              }
               className="w-full rounded border border-[#27272a] bg-zinc-950 px-2.5 py-1.5 font-mono text-xs text-[#fafafa] placeholder:text-zinc-600 focus:border-zinc-500 focus:outline-none"
             />
           </div>
@@ -236,9 +285,13 @@ export function ProModal({
               >
                 Deactivate
               </button>
-            ) : (
+            ) : import.meta.env.DEV ? (
               <span className="text-[11px] text-zinc-500">
                 Test key: <code className="text-zinc-300">{DEV_TEST_LICENSE_KEY}</code>
+              </span>
+            ) : (
+              <span className="text-[11px] text-zinc-500">
+                Verified via HTTPS
               </span>
             )}
 

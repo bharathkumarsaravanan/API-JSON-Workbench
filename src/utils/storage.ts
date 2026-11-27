@@ -90,16 +90,23 @@ export async function loadProLicense(): Promise<ProLicenseState | null> {
   );
   if (!raw) return null;
   if (typeof raw === 'string') {
+    if (!import.meta.env.DEV) return null;
     const trimmed = raw.trim();
     if (!trimmed) return null;
     return {
       licenseKey: trimmed,
-      provider: trimmed === 'PRO-DEV-TEST' ? 'dev-test' : 'custom',
+      provider: 'dev-test',
       endpoint: '',
       activatedAt: Date.now(),
     };
   }
   if (typeof raw === 'object' && typeof raw.licenseKey === 'string' && raw.licenseKey.trim()) {
+    if (
+      !import.meta.env.DEV &&
+      (raw.provider === 'dev-test' || raw.provider === 'custom')
+    ) {
+      return null;
+    }
     return raw;
   }
   return null;

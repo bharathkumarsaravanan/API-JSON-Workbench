@@ -9,7 +9,7 @@ A stark monochrome Manifest V3 Chrome Side Panel extension for live `fetch` / `X
 - **Payload & Response Inspector**: Pretty-printed JSON, live search with match counts, **Copy JSON**, **Copy as cURL**, and **Pin Baseline**.
 - **Types & Mock (Pro)**: Calls `gemini-2.5-flash` with Structured JSON Output (`responseMimeType: "application/json"` + `responseSchema`) to generate TypeScript interfaces, a Zod schema, and edge-case chaos mock JSON, with an **Inject Mock Override** toggle synced to the active page.
 - **Structural Diff (Pro)**: Compares live responses against pinned baselines and highlights additions, removals, and type drift.
-- **License Activation**: Configurable Dodo Payments / Lemon Squeezy license validation modal (supports `PRO-DEV-TEST` for local testing).
+- **License Activation**: Dodo Payments & Lemon Squeezy license validation modal.
 
 ## Development
 

@@ -1,6 +1,14 @@
 import type { ReactNode } from 'react';
-import { Activity, ArrowLeft, Check, KeyRound, Shield } from 'lucide-react';
+import {
+  Activity,
+  ArrowLeft,
+  Check,
+  ExternalLink,
+  KeyRound,
+  Shield,
+} from 'lucide-react';
 import type { WebRoute } from '../types/workbench';
+import { DODO_CHECKOUT_URL } from '../utils/license';
 
 interface StandaloneLayoutProps {
   route: WebRoute;
@@ -235,17 +243,28 @@ export function StandaloneLayout({
                   </ul>
                 </div>
 
-                <div className="mt-5 flex items-center justify-between gap-3 pt-3">
-                  <button
-                    type="button"
-                    onClick={onOpenProModal}
-                    className="inline-flex items-center gap-1.5 rounded border border-[#fafafa] bg-[#fafafa] px-3 py-1.5 text-xs font-medium text-[#09090b] hover:bg-zinc-200"
-                  >
-                    <KeyRound className="h-3.5 w-3.5" />
-                    <span>
-                      {isPro ? 'Manage Pro License' : 'Enter Pro License Key'}
-                    </span>
-                  </button>
+                <div className="mt-5 flex flex-wrap items-center justify-between gap-3 pt-3">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <a
+                      href={DODO_CHECKOUT_URL}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 rounded border border-[#fafafa] bg-[#fafafa] px-3 py-1.5 text-xs font-medium text-[#09090b] hover:bg-zinc-200"
+                    >
+                      <span>Buy Pro ($15)</span>
+                      <ExternalLink className="h-3.5 w-3.5" />
+                    </a>
+                    <button
+                      type="button"
+                      onClick={onOpenProModal}
+                      className="inline-flex items-center gap-1.5 rounded border border-[#27272a] bg-[#09090b] px-3 py-1.5 text-xs font-medium text-[#fafafa] hover:bg-zinc-900"
+                    >
+                      <KeyRound className="h-3.5 w-3.5" />
+                      <span>
+                        {isPro ? 'Manage Pro License' : 'Enter License Key'}
+                      </span>
+                    </button>
+                  </div>
                   <span className="font-mono text-[10px] text-zinc-500">
                     14-day refund guarantee
                   </span>
