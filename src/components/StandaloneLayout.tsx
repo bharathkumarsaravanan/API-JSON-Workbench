@@ -10,6 +10,10 @@ import {
 import type { WebRoute } from '../types/workbench';
 import { DODO_CHECKOUT_URL, IS_DEV_BUILD } from '../utils/license';
 
+const IS_CHROME_STORE_LIVE = false;
+const CHROME_STORE_URL =
+  'https://chromewebstore.google.com/detail/kiedkmclcnejahfgpioleffjgfghncfk';
+
 interface StandaloneLayoutProps {
   route: WebRoute;
   isPro: boolean;
@@ -33,6 +37,41 @@ const PRO_FEATURES = [
   'Inject Mock Override live into fetch & XHR',
   'Structural Baseline Diff (added, removed & type drift)',
 ];
+
+function ChromeStoreCTA() {
+  const className = `inline-flex items-center gap-2 rounded border px-3 py-1.5 text-xs font-medium ${
+    IS_CHROME_STORE_LIVE
+      ? 'border-[#fafafa] bg-[#fafafa] text-[#09090b] hover:bg-zinc-200'
+      : 'border-[#27272a] bg-zinc-950 text-zinc-300 hover:bg-zinc-900'
+  }`;
+
+  if (!IS_CHROME_STORE_LIVE) {
+    return (
+      <span
+        className={className}
+        title="Submitted to Chrome Web Store — available on Edge now"
+        aria-label="Add to Chrome — In Review. Submitted to Chrome Web Store; available on Edge now."
+      >
+        <span>Add to Chrome</span>
+        <span className="rounded border border-[#3f3f46] px-1.5 py-0.5 font-mono text-[9px] uppercase tracking-wide text-zinc-400">
+          In Review
+        </span>
+      </span>
+    );
+  }
+
+  return (
+    <a
+      href={CHROME_STORE_URL}
+      target="_blank"
+      rel="noopener noreferrer"
+      className={className}
+    >
+      <span>Add to Chrome</span>
+      <ExternalLink className="h-3.5 w-3.5" />
+    </a>
+  );
+}
 
 function LegalPageShell({
   title,
@@ -161,6 +200,17 @@ export function StandaloneLayout({
         <main className="mx-auto w-full max-w-6xl flex-1 space-y-10 px-4 py-6 sm:px-6">
           {/* Interactive Workbench */}
           <section aria-label="Interactive API Workbench">
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-base font-semibold tracking-tight text-[#fafafa]">
+                  Inspect APIs as you work
+                </h2>
+                <p className="mt-1 text-xs text-zinc-400">
+                  Capture, inspect, and test requests from your browser.
+                </p>
+              </div>
+              <ChromeStoreCTA />
+            </div>
             <div className="h-[620px] w-full overflow-hidden rounded-md border border-[#27272a] bg-[#09090b]">
               {workbench}
             </div>
@@ -291,11 +341,10 @@ export function StandaloneLayout({
           <div className="flex items-start gap-2.5 rounded border border-[#27272a] bg-[#09090b] p-3 text-zinc-200">
             <Shield className="mt-0.5 h-4 w-4 shrink-0 text-[#fafafa]" />
             <p>
-              <strong>Local-First Guarantee:</strong> Intercepted API traffic
-              (URLs, headers, request payloads, and response bodies) stays{' '}
-              <strong>100% local in your browser</strong> and is never uploaded
-              to or stored on our servers, unless you explicitly trigger an AI
-              generation request to Google Gemini.
+              <strong>Local-First Guarantee:</strong> Fetch/XHR inspection,
+              JSON formatting, mock rules, and saved baselines run locally in
+              your browser. The extension does not collect or transmit your
+              browsing history or captured network traffic to our servers.
             </p>
           </div>
 
@@ -319,7 +368,8 @@ export function StandaloneLayout({
             </h2>
             <p>
               When you click <strong>Generate with Gemini</strong> in the{' '}
-              <strong>Types &amp; Mock</strong> tab, the selected request&apos;s
+              <strong>Types &amp; Mock</strong> tab, schema generation uses
+              Google&apos;s Gemini API. The selected request&apos;s
               method, URL, status, request payload, and response body are sent
               directly from your browser to Google&apos;s Gemini API (
               <code>generativelanguage.googleapis.com</code>) using your
@@ -332,10 +382,10 @@ export function StandaloneLayout({
               3. License Activation
             </h2>
             <p>
-              If you activate a Pro license key, only your license key and
-              extension instance label are transmitted to your configured
-              payment/licensing provider (Dodo Payments or Lemon Squeezy) to
-              verify entitlement.
+              Optional Pro license activation and validation send the license
+              key and extension instance label only to the licensing endpoint
+              to verify entitlement. Checkout is handled externally by Dodo
+              Payments.
             </p>
           </section>
 
@@ -344,7 +394,16 @@ export function StandaloneLayout({
               4. Contact
             </h2>
             <p>
-              Privacy questions can be sent to{' '}
+              For support, visit{' '}
+              <a
+                href="https://api-json-workbench.vercel.app"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-[#fafafa] underline underline-offset-2"
+              >
+                api-json-workbench.vercel.app
+              </a>
+              . Privacy questions can also be sent to{' '}
               <a
                 href="mailto:bharathsaravananofficial@gmail.com"
                 className="text-[#fafafa] underline underline-offset-2"
@@ -498,6 +557,7 @@ export function StandaloneLayout({
               Refunds
             </a>
           </nav>
+          <ChromeStoreCTA />
         </div>
       </footer>
     </div>
