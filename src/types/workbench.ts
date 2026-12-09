@@ -1,4 +1,4 @@
-export type HttpTransport = 'fetch' | 'xhr' | 'simulated';
+export type HttpTransport = 'fetch' | 'xhr' | 'tester';
 
 export interface CapturedRequest {
   id: string;
@@ -14,7 +14,6 @@ export interface CapturedRequest {
   timestamp: number;
   transport?: HttpTransport;
   mocked?: boolean;
-  isMockReplay?: boolean;
 }
 
 export interface MockOverride {
@@ -22,6 +21,8 @@ export interface MockOverride {
   urlPattern: string;
   method: string;
   status: number;
+  delayMs?: number;
+  networkError?: boolean;
   headers?: Record<string, string>;
   body: string;
   enabled: boolean;
@@ -76,29 +77,21 @@ export function normalizeWebRoute(pathname: string): WebRoute {
   return '/';
 }
 
-export interface ApplyAndReplayPayload {
-  mocks: MockOverride[];
-  targetRequest?: {
-    id?: string;
-    url: string;
-    method: string;
-    requestHeaders?: Record<string, string>;
-    requestBody?: string | null;
-    transport?: HttpTransport;
-  };
-  replay: boolean;
-  forceReplay?: boolean;
+export interface ExecuteRequestPayload {
+  url: string;
+  method: string;
+  headers: Record<string, string>;
+  body: string | null;
 }
 
-export interface ApplyAndReplayResponse {
+export interface ExecuteRequestResult {
   ok: boolean;
-  replayed: boolean;
-  nudged?: boolean;
-  reason?: string;
+  error?: string;
 }
 
 export type RuntimeMessage =
   | { type: 'API_WORKBENCH_CAPTURE'; payload: CapturedRequest }
   | { type: 'API_WORKBENCH_GET_BUFFER' }
   | { type: 'API_WORKBENCH_CLEAR_BUFFER' }
-  | { type: 'API_WORKBENCH_APPLY_AND_REPLAY'; payload: ApplyAndReplayPayload };
+  | { type: 'API_WORKBENCH_EXECUTE_REQUEST'; payload: ExecuteRequestPayload }
+  | { type: 'API_WORKBENCH_RELOAD_TAB' };

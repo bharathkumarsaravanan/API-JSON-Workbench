@@ -40,6 +40,15 @@ export function formatJsonString(raw: string | null | undefined): string {
   return raw;
 }
 
+export function formatDelayLabel(delayMs?: number): string {
+  const ms = Math.max(0, Number(delayMs) || 0);
+  if (ms === 0) return '';
+  if (ms >= 1000 && ms % 500 === 0) {
+    return `${ms / 1000}s`;
+  }
+  return `${ms}ms`;
+}
+
 export function buildBaselineKey(method: string, url: string): string {
   try {
     const parsed = new URL(url);
@@ -62,7 +71,8 @@ export function splitUrl(url: string): { path: string; host: string } {
 }
 
 export function buildCurlCommand(req: CapturedRequest): string {
-  const parts: string[] = [`curl -X ${req.method.toUpperCase()}`];
+  const method = req.method.toUpperCase();
+  const parts: string[] = [`curl -X ${method}`];
   parts.push(`'${req.url.replace(/'/g, `'\\''`)}'`);
 
   for (const [key, value] of Object.entries(req.requestHeaders || {})) {
@@ -71,12 +81,53 @@ export function buildCurlCommand(req: CapturedRequest): string {
     parts.push(`-H '${safeKey}: ${safeVal}'`);
   }
 
-  if (req.requestBody && req.method.toUpperCase() !== 'GET') {
+  if (req.requestBody && method !== 'GET' && method !== 'HEAD') {
     const safeBody = req.requestBody.replace(/'/g, `'\\''`);
     parts.push(`--data-raw '${safeBody}'`);
   }
 
   return parts.join(' \\\n  ');
+}
+
+export function buildFetchCommand(req: CapturedRequest): string {
+  const method = req.method.toUpperCase();
+  const hasHeaders = Object.keys(req.requestHeaders || {}).length > 0;
+  const hasBody = Boolean(
+    req.requestBody && method !== 'GET' && method !== 'HEAD',
+  );
+
+  const lines: string[] = [`fetch(${JSON.stringify(req.url)}, {`];
+  lines.push(`  method: ${JSON.stringify(method)},`);
+  if (hasHeaders) {
+    lines.push(
+      `  headers: ${JSON.stringify(req.requestHeaders, null, 2).replace(/\n/g, '\n  ')},`,
+    );
+  }
+  if (hasBody && req.requestBody) {
+    const parsed = tryParseJson(req.requestBody);
+    lines.push(
+      parsed.ok
+        ? `  body: JSON.stringify(${JSON.stringify(parsed.value, null, 2).replace(/\n/g, '\n  ')}),`
+        : `  body: ${JSON.stringify(req.requestBody)},`,
+    );
+  }
+  lines.push('});');
+  return lines.join('\n');
+}
+
+const VALID_IDENTIFIER_RE = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
+
+export function appendJsonPath(
+  parentPath: string,
+  segment: string | number,
+): string {
+  if (typeof segment === 'number') {
+    return `${parentPath}[${segment}]`;
+  }
+  if (VALID_IDENTIFIER_RE.test(segment)) {
+    return parentPath ? `${parentPath}.${segment}` : segment;
+  }
+  return `${parentPath}[${JSON.stringify(segment)}]`;
 }
 
 export type DiffKind = 'added' | 'removed' | 'type_changed' | 'value_changed';
@@ -209,125 +260,6 @@ export function computeStructuralDiff(
   return entries;
 }
 
-interface SimulatedTemplate {
-  method: string;
-  url: string;
-  status: number;
-  statusText: string;
-  requestHeaders: Record<string, string>;
-  responseHeaders: Record<string, string>;
-  requestBody: string | null;
-  buildResponse: (tick: number) => string;
-}
-
-const SIMULATED_TEMPLATES: SimulatedTemplate[] = [
-  {
-    method: 'GET',
-    url: 'https://api.acme.dev/v2/users/usr_8492?include=roles',
-    status: 200,
-    statusText: 'OK',
-    requestHeaders: {
-      accept: 'application/json',
-      authorization: 'Bearer sk_live_demo_991a',
-    },
-    responseHeaders: {
-      'content-type': 'application/json',
-      'x-request-id': 'req_01J9X4K2',
-    },
-    requestBody: null,
-    buildResponse: (tick: number) =>
-      JSON.stringify({
-        id: 'usr_8492',
-        email: 'ada@acme.dev',
-        role: tick % 2 === 0 ? 'admin' : 'owner',
-        active: true,
-        limits: {
-          requestsPerMin: tick % 2 === 0 ? 1200 : 'unlimited',
-          seats: 12,
-        },
-        tags: tick % 2 === 0 ? ['enterprise', 'beta'] : ['enterprise', 'beta', 'sso'],
-        ...(tick % 2 === 1 ? { mfaEnabled: true } : {}),
-      }),
-  },
-  {
-    method: 'POST',
-    url: 'https://api.acme.dev/v2/checkout/sessions',
-    status: 201,
-    statusText: 'Created',
-    requestHeaders: {
-      'content-type': 'application/json',
-      'x-idempotency-key': 'idem_7721c',
-    },
-    responseHeaders: {
-      'content-type': 'application/json',
-      'cache-control': 'no-store',
-    },
-    requestBody: JSON.stringify({
-      planId: 'pro_monthly',
-      quantity: 3,
-      currency: 'USD',
-      coupon: 'LAUNCH20',
-    }),
-    buildResponse: (tick: number) =>
-      JSON.stringify({
-        sessionId: `cs_live_${100 + tick}`,
-        status: 'open',
-        amountTotal: 8700,
-        currency: 'USD',
-        expiresAt: '2026-11-25T10:00:00Z',
-        lineItems: [
-          { sku: 'pro_monthly', qty: 3, unitAmount: 2900 },
-        ],
-      }),
-  },
-  {
-    method: 'DELETE',
-    url: 'https://api.acme.dev/v2/webhooks/wh_302',
-    status: 429,
-    statusText: 'Too Many Requests',
-    requestHeaders: {
-      accept: 'application/json',
-    },
-    responseHeaders: {
-      'content-type': 'application/json',
-      'retry-after': '15',
-    },
-    requestBody: null,
-    buildResponse: () =>
-      JSON.stringify({
-        error: {
-          code: 'rate_limit_exceeded',
-          message: 'Too many requests in sliding 60s window.',
-          retryAfterSeconds: 15,
-        },
-      }),
-  },
-  {
-    method: 'PATCH',
-    url: 'https://api.acme.dev/v2/projects/prj_09/settings',
-    status: 500,
-    statusText: 'Internal Server Error',
-    requestHeaders: {
-      'content-type': 'application/json',
-    },
-    responseHeaders: {
-      'content-type': 'application/json',
-    },
-    requestBody: JSON.stringify({
-      retentionDays: 90,
-      strictMode: true,
-    }),
-    buildResponse: () =>
-      JSON.stringify({
-        error: {
-          code: 'upstream_timeout',
-          message: 'Database replica failed to acknowledge write quorum.',
-          traceId: 'tr_991827af',
-        },
-      }),
-  },
-];
-
 export function matchMockOverride(
   mocks: MockOverride[],
   method: string,
@@ -349,33 +281,4 @@ export function matchMockOverride(
     }
     return url.includes(pattern);
   });
-}
-
-export function createSimulatedRequest(
-  tick: number,
-  activeMocks: MockOverride[],
-): CapturedRequest {
-  const tpl = SIMULATED_TEMPLATES[tick % SIMULATED_TEMPLATES.length];
-  const matchedMock = matchMockOverride(activeMocks, tpl.method, tpl.url);
-
-  return {
-    id:
-      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-        ? crypto.randomUUID()
-        : `sim-${Date.now()}-${tick}`,
-    url: tpl.url,
-    method: tpl.method,
-    status: matchedMock ? matchedMock.status : tpl.status,
-    statusText: matchedMock ? 'Mocked' : tpl.statusText,
-    duration: matchedMock ? 2 : 42 + ((tick * 37) % 185),
-    requestHeaders: tpl.requestHeaders,
-    responseHeaders: matchedMock
-      ? { 'content-type': 'application/json', ...(matchedMock.headers ?? {}) }
-      : tpl.responseHeaders,
-    requestBody: tpl.requestBody,
-    responseBody: matchedMock ? matchedMock.body : tpl.buildResponse(tick),
-    timestamp: Date.now(),
-    transport: 'simulated',
-    mocked: Boolean(matchedMock),
-  };
 }

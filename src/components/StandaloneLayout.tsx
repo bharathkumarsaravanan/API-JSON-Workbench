@@ -23,7 +23,7 @@ const FREE_FEATURES = [
   'Binary & gzipped payload detection',
   'Hide Analytics domain filter (PostHog, GA, Sentry, Segment)',
   'Formatted JSON viewer, search, Copy JSON & Copy as cURL',
-  'Pin Baseline & Simulate Request sandbox',
+  'Pin Baseline & Request Tester',
 ];
 
 const PRO_FEATURES = [

@@ -1,7 +1,15 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
 import {
   Activity,
   Check,
+  ChevronDown,
   Copy,
   Eye,
   EyeOff,
@@ -9,23 +17,31 @@ import {
   Filter,
   GitCompare,
   KeyRound,
+  Layers,
   Lock,
   Pin,
   PinOff,
-  Play,
-  RotateCw,
   Search,
+  Send,
   Sparkles,
   Terminal,
   Trash2,
   Zap,
 } from 'lucide-react';
+import { JsonTreeViewer } from './components/JsonTreeViewer';
+import { MockOverrideModal } from './components/MockOverrideModal';
+import { MocksDrawer } from './components/MocksDrawer';
 import { ProModal } from './components/ProModal';
+import {
+  RequestTesterModal,
+  type RequestTesterDraft,
+} from './components/RequestTesterModal';
 import { StandaloneLayout } from './components/StandaloneLayout';
 import {
   normalizeWebRoute,
-  type ApplyAndReplayResponse,
   type CapturedRequest,
+  type ExecuteRequestPayload,
+  type ExecuteRequestResult,
   type MockOverride,
   type PinnedBaseline,
   type ProLicenseState,
@@ -35,10 +51,12 @@ import {
 import {
   buildBaselineKey,
   buildCurlCommand,
+  buildFetchCommand,
   computeStructuralDiff,
-  createSimulatedRequest,
+  formatDelayLabel,
   formatJsonString,
   isAnalyticsUrl,
+  matchMockOverride,
   splitUrl,
   tryParseJson,
 } from './utils/formatters';
@@ -138,22 +156,23 @@ function ProFeatureGate({
   onOpenProModal: () => void;
 }) {
   return (
-    <div className="rounded border border-[#27272a] bg-zinc-950 p-6 text-center">
-      <Lock className="mx-auto mb-2.5 h-5 w-5 text-zinc-400" />
+    <div className="rounded-md border border-[#27272a] bg-zinc-950 p-6 text-center">
+      <Lock className="mx-auto mb-3 h-5 w-5 text-zinc-400" />
       <p className="text-xs font-semibold text-[#fafafa]">
         {featureName} requires Pro
       </p>
-      <p className="mx-auto mt-1 max-w-xs text-[11px] leading-relaxed text-zinc-400">
+      <p className="mx-auto mt-1.5 max-w-xs text-[11px] leading-relaxed text-zinc-400">
         Activate a Dodo Payments or Lemon Squeezy license key to unlock{' '}
         <span className="text-zinc-200">Types &amp; Mock</span>,{' '}
-        <span className="text-zinc-200">Diff</span>, and{' '}
-        <span className="text-zinc-200">Inject Mock Override</span>.
+        <span className="text-zinc-200">Diff</span>,{' '}
+        <span className="text-zinc-200">Inject Mock Override</span>, and JSON
+        path / code copy helpers.
       </p>
-      <div className="mt-3 flex flex-col items-center gap-2">
+      <div className="mt-4 flex flex-col items-center gap-2">
         <button
           type="button"
           onClick={onOpenProModal}
-          className="inline-flex items-center gap-1.5 rounded border border-[#fafafa] bg-[#fafafa] px-3 py-1.5 text-xs font-medium text-[#09090b] hover:bg-zinc-200"
+          className="inline-flex items-center gap-1.5 rounded border border-[#fafafa] bg-[#fafafa] px-3.5 py-1.5 text-xs font-medium text-[#09090b] hover:bg-zinc-200"
         >
           <KeyRound className="h-3.5 w-3.5" />
           <span>Activate Pro License</span>
@@ -185,9 +204,20 @@ function App() {
   const [urlFilter, setUrlFilter] = useState('');
   const [methodFilter, setMethodFilter] = useState<string>('ALL');
   const [hideAnalytics, setHideAnalytics] = useState<boolean>(true);
-  const [simTick, setSimTick] = useState(0);
   const [proLicense, setProLicense] = useState<ProLicenseState | null>(null);
   const [proModalOpen, setProModalOpen] = useState(false);
+
+  // Request Tester & Mocks Drawer / Override Modal state
+  const [testerOpen, setTesterOpen] = useState(false);
+  const [testerDraft, setTesterDraft] = useState<RequestTesterDraft | null>(
+    null,
+  );
+  const [mocksDrawerOpen, setMocksDrawerOpen] = useState(false);
+  const [editingMock, setEditingMock] = useState<MockOverride | null>(null);
+
+  // Copy As dropdown state
+  const [copyMenuOpen, setCopyMenuOpen] = useState(false);
+  const copyMenuRef = useRef<HTMLDivElement | null>(null);
 
   const isPro =
     IS_DEV_BUILD ||
@@ -214,19 +244,6 @@ function App() {
   const [artifactsByReqId, setArtifactsByReqId] = useState<
     Record<string, GeminiGenerationResult>
   >({});
-  const [mockDraftBodyByKey, setMockDraftBodyByKey] = useState<
-    Record<string, string>
-  >({});
-  const [mockStatusByKey, setMockStatusByKey] = useState<Record<string, number>>(
-    {},
-  );
-  const [forceMutationReplayByKey, setForceMutationReplayByKey] = useState<
-    Record<string, boolean>
-  >({});
-  const [mockFeedbackByKey, setMockFeedbackByKey] = useState<
-    Record<string, string>
-  >({});
-  const [applyingMock, setApplyingMock] = useState(false);
 
   // Diff tab override baseline key
   const [manualBaselineKey, setManualBaselineKey] = useState<string>('');
@@ -241,7 +258,10 @@ function App() {
           if (!check.valid) {
             setProLicense(null);
             void saveProLicense(null);
-          } else if (loaded.provider === 'dodo' || loaded.provider === 'lemonsqueezy') {
+          } else if (
+            loaded.provider === 'dodo' ||
+            loaded.provider === 'lemonsqueezy'
+          ) {
             const refreshed: ProLicenseState = {
               ...loaded,
               lastValidatedAt: Date.now(),
@@ -262,7 +282,10 @@ function App() {
           { type: 'API_WORKBENCH_GET_BUFFER' } satisfies RuntimeMessage,
           (response?: { requests?: CapturedRequest[] }) => {
             if (chrome.runtime.lastError) return;
-            if (Array.isArray(response?.requests) && response.requests.length > 0) {
+            if (
+              Array.isArray(response?.requests) &&
+              response.requests.length > 0
+            ) {
               setRequests(response.requests);
               setSelectedId((prev) => prev ?? response.requests![0].id);
             }
@@ -296,6 +319,23 @@ function App() {
     return undefined;
   }, []);
 
+  // Close Copy As dropdown when clicking outside
+  useEffect(() => {
+    if (!copyMenuOpen) return undefined;
+    const handleDocClick = (e: MouseEvent) => {
+      if (
+        copyMenuRef.current &&
+        !copyMenuRef.current.contains(e.target as Node)
+      ) {
+        setCopyMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleDocClick);
+    return () => {
+      document.removeEventListener('mousedown', handleDocClick);
+    };
+  }, [copyMenuOpen]);
+
   const analyticsCount = useMemo(
     () => requests.filter((req) => isAnalyticsUrl(req.url)).length,
     [requests],
@@ -326,6 +366,11 @@ function App() {
     if (!selectedRequest) return '';
     return buildBaselineKey(selectedRequest.method, selectedRequest.url);
   }, [selectedRequest]);
+
+  const parsedResponse = useMemo(
+    () => tryParseJson(selectedRequest?.responseBody),
+    [selectedRequest],
+  );
 
   const formattedResponse = useMemo(
     () => formatJsonString(selectedRequest?.responseBody),
@@ -381,13 +426,141 @@ function App() {
     }
   }, []);
 
-  const handleSimulateRequest = useCallback(() => {
-    const activeMocks = isPro ? mocks : [];
-    const nextReq = createSimulatedRequest(simTick, activeMocks);
-    setSimTick((t) => t + 1);
-    setRequests((prev) => [nextReq, ...prev].slice(0, 250));
-    setSelectedId(nextReq.id);
-  }, [simTick, mocks, isPro]);
+  const handleOpenTester = useCallback((draft: RequestTesterDraft | null) => {
+    setTesterDraft(draft);
+    setTesterOpen(true);
+  }, []);
+
+  const handleExecuteTesterRequest = useCallback(
+    async (payload: ExecuteRequestPayload): Promise<ExecuteRequestResult> => {
+      if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
+        return new Promise<ExecuteRequestResult>((resolve) => {
+          try {
+            chrome.runtime.sendMessage(
+              {
+                type: 'API_WORKBENCH_EXECUTE_REQUEST',
+                payload,
+              } satisfies RuntimeMessage,
+              (res?: ExecuteRequestResult) => {
+                if (chrome.runtime.lastError) {
+                  resolve({
+                    ok: false,
+                    error: chrome.runtime.lastError.message,
+                  });
+                  return;
+                }
+                resolve(res ?? { ok: true });
+              },
+            );
+          } catch (err) {
+            resolve({
+              ok: false,
+              error: err instanceof Error ? err.message : 'Execution failed.',
+            });
+          }
+        });
+      }
+
+      // Standalone webpage fallback: check active mocks or issue real fetch
+      const startTime = performance.now();
+      const timestamp = Date.now();
+      const id =
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? crypto.randomUUID()
+          : `tester-${timestamp}`;
+
+      const matchedMock = isPro
+        ? matchMockOverride(mocks, payload.method, payload.url)
+        : undefined;
+
+      if (matchedMock) {
+        const delayMs = Math.max(0, Number(matchedMock.delayMs) || 0);
+        if (delayMs > 0) {
+          await new Promise((r) => window.setTimeout(r, delayMs));
+        }
+
+        const isFault =
+          Boolean(matchedMock.networkError) || matchedMock.status === 0;
+        const capture: CapturedRequest = {
+          id,
+          url: payload.url,
+          method: payload.method,
+          status: isFault ? 0 : matchedMock.status,
+          statusText: isFault ? 'Network Error' : 'Mocked',
+          duration: Math.max(1, Math.round(performance.now() - startTime)),
+          requestHeaders: payload.headers,
+          responseHeaders: isFault ? {} : { 'content-type': 'application/json' },
+          requestBody: payload.body,
+          responseBody: isFault
+            ? 'TypeError: Failed to fetch (Mocked Network Error)'
+            : matchedMock.body,
+          timestamp,
+          transport: 'tester',
+          mocked: true,
+        };
+        setRequests((prev) => [capture, ...prev].slice(0, 250));
+        setSelectedId(capture.id);
+        return isFault
+          ? { ok: false, error: 'Simulated Network Error (Mocked)' }
+          : { ok: true };
+      }
+
+      try {
+        const res = await fetch(payload.url, {
+          method: payload.method,
+          headers: payload.headers,
+          ...(payload.method !== 'GET' && payload.body
+            ? { body: payload.body }
+            : {}),
+        });
+        const responseBody = await res.text();
+        const responseHeaders: Record<string, string> = {};
+        res.headers.forEach((v, k) => {
+          responseHeaders[k] = v;
+        });
+
+        const capture: CapturedRequest = {
+          id,
+          url: payload.url,
+          method: payload.method,
+          status: res.status,
+          statusText: res.statusText,
+          duration: Math.round(performance.now() - startTime),
+          requestHeaders: payload.headers,
+          responseHeaders,
+          requestBody: payload.body,
+          responseBody,
+          timestamp,
+          transport: 'tester',
+          mocked: false,
+        };
+        setRequests((prev) => [capture, ...prev].slice(0, 250));
+        setSelectedId(capture.id);
+        return { ok: true };
+      } catch (err) {
+        const message =
+          err instanceof Error ? err.message : 'Network request failed.';
+        const capture: CapturedRequest = {
+          id,
+          url: payload.url,
+          method: payload.method,
+          status: 0,
+          statusText: 'Network Error',
+          duration: Math.round(performance.now() - startTime),
+          requestHeaders: payload.headers,
+          requestBody: payload.body,
+          responseBody: message,
+          timestamp,
+          transport: 'tester',
+          mocked: false,
+        };
+        setRequests((prev) => [capture, ...prev].slice(0, 250));
+        setSelectedId(capture.id);
+        return { ok: false, error: message };
+      }
+    },
+    [isPro, mocks],
+  );
 
   const handleSaveProLicense = useCallback(
     async (state: ProLicenseState | null) => {
@@ -445,30 +618,6 @@ function App() {
     );
   }, [mocks, selectedRequest]);
 
-  const currentMockBody = useMemo(() => {
-    if (!selectedRequest) return '{}';
-    const key = selectedEndpointKey;
-    if (mockDraftBodyByKey[key] !== undefined) return mockDraftBodyByKey[key];
-    if (currentMock?.body !== undefined) return currentMock.body;
-    if (currentArtifacts?.chaosMockJson) return currentArtifacts.chaosMockJson;
-    return formattedResponse || '{}';
-  }, [
-    selectedRequest,
-    selectedEndpointKey,
-    mockDraftBodyByKey,
-    currentMock,
-    currentArtifacts,
-    formattedResponse,
-  ]);
-
-  const currentMockStatus = useMemo(() => {
-    if (!selectedRequest) return 200;
-    if (mockStatusByKey[selectedEndpointKey] !== undefined) {
-      return mockStatusByKey[selectedEndpointKey];
-    }
-    return currentMock?.status ?? (selectedRequest.status || 200);
-  }, [selectedRequest, selectedEndpointKey, mockStatusByKey, currentMock]);
-
   const handleGeminiKeyChange = useCallback(async (value: string) => {
     setUserGeminiKey(value);
     await saveGeminiApiKey(value);
@@ -491,10 +640,6 @@ function App() {
         ...prev,
         [selectedRequest.id]: result,
       }));
-      setMockDraftBodyByKey((prev) => ({
-        ...prev,
-        [selectedEndpointKey]: result.chaosMockJson,
-      }));
     } catch (err) {
       setGenError(
         err instanceof Error ? err.message : 'Failed to generate artifacts.',
@@ -502,194 +647,105 @@ function App() {
     } finally {
       setGenerating(false);
     }
-  }, [selectedRequest, isPro, effectiveGeminiKey, selectedEndpointKey]);
+  }, [selectedRequest, isPro, effectiveGeminiKey]);
 
-  const selectedMethodUpper = selectedRequest
-    ? selectedRequest.method.toUpperCase()
-    : 'GET';
-  const isSafeReplayMethod =
-    selectedMethodUpper === 'GET' || selectedMethodUpper === 'HEAD';
-  const forceMutationReplay = Boolean(
-    forceMutationReplayByKey[selectedEndpointKey],
-  );
-  const canReplaySelected = isSafeReplayMethod || forceMutationReplay;
-
-  const handleApplyMock = useCallback(
-    async (options: { replay: boolean; disable?: boolean }) => {
-      if (!selectedRequest) return;
+  const handleSaveMockRule = useCallback(
+    async (savedMock: MockOverride) => {
       if (!isPro) {
         setProModalOpen(true);
         return;
       }
+      const exists = mocks.some((m) => m.id === savedMock.id);
+      const nextMocks = exists
+        ? mocks.map((m) => (m.id === savedMock.id ? savedMock : m))
+        : [...mocks, savedMock];
+      setMocks(nextMocks);
+      await saveMocks(nextMocks);
+    },
+    [isPro, mocks],
+  );
 
-      setApplyingMock(true);
+  const handleOpenMockEditorForSelected = useCallback(() => {
+    if (!selectedRequest) return;
+    if (!isPro) {
+      setProModalOpen(true);
+      return;
+    }
+    if (currentMock) {
+      setEditingMock(currentMock);
+      return;
+    }
+    setEditingMock({
+      id: `mock-${Date.now()}`,
+      urlPattern: selectedRequest.url,
+      method: selectedRequest.method.toUpperCase(),
+      status: selectedRequest.status || 200,
+      delayMs: 0,
+      networkError: false,
+      headers: { 'content-type': 'application/json' },
+      body:
+        currentArtifacts?.chaosMockJson || formattedResponse || '{}',
+      enabled: true,
+      updatedAt: Date.now(),
+    });
+  }, [
+    selectedRequest,
+    isPro,
+    currentMock,
+    currentArtifacts,
+    formattedResponse,
+  ]);
+
+  const handleToggleMockById = useCallback(
+    async (id: string) => {
+      const nextMocks = mocks.map((m) =>
+        m.id === id ? { ...m, enabled: !m.enabled, updatedAt: Date.now() } : m,
+      );
+      setMocks(nextMocks);
+      await saveMocks(nextMocks);
+    },
+    [mocks],
+  );
+
+  const handleDeleteMockById = useCallback(
+    async (id: string) => {
+      const nextMocks = mocks.filter((m) => m.id !== id);
+      setMocks(nextMocks);
+      await saveMocks(nextMocks);
+    },
+    [mocks],
+  );
+
+  const handlePauseAllMocks = useCallback(async () => {
+    const hasActive = mocks.some((m) => m.enabled);
+    const nextMocks = mocks.map((m) => ({
+      ...m,
+      enabled: !hasActive,
+      updatedAt: Date.now(),
+    }));
+    setMocks(nextMocks);
+    await saveMocks(nextMocks);
+  }, [mocks]);
+
+  const handleClearAllMocks = useCallback(async () => {
+    setMocks([]);
+    await saveMocks([]);
+  }, []);
+
+  const handleReloadActivePage = useCallback(() => {
+    if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
       try {
-        const nextEnabled = !options.disable;
-        const updatedOverride: MockOverride = {
-          id: currentMock?.id ?? `mock-${Date.now()}`,
-          urlPattern: selectedRequest.url,
-          method: selectedRequest.method.toUpperCase(),
-          status: currentMockStatus,
-          headers: { 'content-type': 'application/json' },
-          body: currentMockBody,
-          enabled: nextEnabled,
-          updatedAt: Date.now(),
-        };
-
-        const nextMocks = currentMock
-          ? mocks.map((m) => (m.id === currentMock.id ? updatedOverride : m))
-          : [...mocks, updatedOverride];
-
-        setMocks(nextMocks);
-        await saveMocks(nextMocks);
-
-        if (options.disable) {
-          if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
-            try {
-              chrome.runtime.sendMessage(
-                {
-                  type: 'API_WORKBENCH_APPLY_AND_REPLAY',
-                  payload: { mocks: nextMocks, replay: false },
-                } satisfies RuntimeMessage,
-                () => {
-                  void chrome.runtime.lastError;
-                },
-              );
-            } catch {
-              // Ignore closed/reloaded extension context
-            }
-          }
-          setMockFeedbackByKey((prev) => ({
-            ...prev,
-            [selectedEndpointKey]: 'Mock override disabled.',
-          }));
-          return;
-        }
-
-        const shouldReplay =
-          options.replay && (isSafeReplayMethod || forceMutationReplay);
-
-        let replayed = false;
-        if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
-          replayed = await new Promise<boolean>((resolve) => {
-            try {
-              chrome.runtime.sendMessage(
-                {
-                  type: 'API_WORKBENCH_APPLY_AND_REPLAY',
-                  payload: {
-                    mocks: nextMocks,
-                    targetRequest: {
-                      id: selectedRequest.id,
-                      url: selectedRequest.url,
-                      method: selectedRequest.method.toUpperCase(),
-                      requestHeaders: selectedRequest.requestHeaders,
-                      requestBody: selectedRequest.requestBody,
-                      transport: selectedRequest.transport,
-                    },
-                    replay: shouldReplay,
-                    forceReplay: !isSafeReplayMethod && forceMutationReplay,
-                  },
-                } satisfies RuntimeMessage,
-                (response?: ApplyAndReplayResponse) => {
-                  if (chrome.runtime.lastError) {
-                    resolve(false);
-                    return;
-                  }
-                  resolve(Boolean(response?.replayed));
-                },
-              );
-            } catch {
-              resolve(false);
-            }
-          });
-        } else if (shouldReplay) {
-          // Standalone webpage / outside-Chrome mock replay preview
-          const replayedCapture: CapturedRequest = {
-            id:
-              typeof crypto !== 'undefined' &&
-              typeof crypto.randomUUID === 'function'
-                ? crypto.randomUUID()
-                : `replay-${Date.now()}`,
-            url: selectedRequest.url,
-            method: selectedRequest.method.toUpperCase(),
-            status: currentMockStatus,
-            statusText: 'Mocked',
-            duration: 1,
-            requestHeaders: selectedRequest.requestHeaders,
-            responseHeaders: { 'content-type': 'application/json' },
-            requestBody: selectedRequest.requestBody,
-            responseBody: currentMockBody,
-            timestamp: Date.now(),
-            transport: selectedRequest.transport ?? 'simulated',
-            mocked: true,
-            isMockReplay: true,
-          };
-          setRequests((prev) => [replayedCapture, ...prev].slice(0, 250));
-          replayed = true;
-        }
-
-        setMockFeedbackByKey((prev) => ({
-          ...prev,
-          [selectedEndpointKey]: replayed
-            ? "Mock active & replayed — if page UI doesn't update automatically, trigger the action or reload."
-            : 'Mock active — trigger the request in the page to test your override.',
-        }));
-      } finally {
-        setApplyingMock(false);
-      }
-    },
-    [
-      selectedRequest,
-      isPro,
-      currentMock,
-      currentMockStatus,
-      currentMockBody,
-      mocks,
-      selectedEndpointKey,
-      isSafeReplayMethod,
-      forceMutationReplay,
-    ],
-  );
-
-  const handleUpdateMockBody = useCallback(
-    async (nextBody: string) => {
-      if (!selectedRequest) return;
-      setMockDraftBodyByKey((prev) => ({
-        ...prev,
-        [selectedEndpointKey]: nextBody,
-      }));
-      if (isPro && currentMock?.enabled) {
-        const nextMocks = mocks.map((m) =>
-          m.id === currentMock.id
-            ? { ...m, body: nextBody, updatedAt: Date.now() }
-            : m,
+        chrome.runtime.sendMessage(
+          { type: 'API_WORKBENCH_RELOAD_TAB' } satisfies RuntimeMessage,
+          () => {
+            void chrome.runtime.lastError;
+          },
         );
-        setMocks(nextMocks);
-        await saveMocks(nextMocks);
+      } catch {
+        // Ignore outside Chrome
       }
-    },
-    [selectedRequest, selectedEndpointKey, isPro, currentMock, mocks],
-  );
-
-  const handleUpdateMockStatus = useCallback(
-    async (nextStatus: number) => {
-      if (!selectedRequest) return;
-      setMockStatusByKey((prev) => ({
-        ...prev,
-        [selectedEndpointKey]: nextStatus,
-      }));
-      if (isPro && currentMock?.enabled) {
-        const nextMocks = mocks.map((m) =>
-          m.id === currentMock.id
-            ? { ...m, status: nextStatus, updatedAt: Date.now() }
-            : m,
-        );
-        setMocks(nextMocks);
-        await saveMocks(nextMocks);
-      }
-    },
-    [selectedRequest, selectedEndpointKey, isPro, currentMock, mocks],
-  );
+    }
+  }, []);
 
   const activeBaselineKey = useMemo(() => {
     if (manualBaselineKey && baselines[manualBaselineKey]) {
@@ -754,8 +810,8 @@ function App() {
       }`}
     >
       {/* Top Bar */}
-      <header className="shrink-0 border-b border-[#27272a] bg-[#09090b] px-3 py-2.5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
+      <header className="shrink-0 border-b border-[#27272a] bg-[#09090b] px-4 py-3">
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
           <div className="flex min-w-0 items-center gap-2">
             <Activity className="h-4 w-4 shrink-0 text-[#fafafa]" />
             <span className="truncate text-xs font-semibold tracking-tight">
@@ -766,20 +822,15 @@ function App() {
                 [DEV BUILD]
               </span>
             )}
-            {enabledMockCount > 0 && isPro && (
-              <span className="rounded border border-[#27272a] bg-zinc-900 px-1.5 py-0.5 font-mono text-[10px] text-zinc-300">
-                {enabledMockCount} mock{enabledMockCount > 1 ? 's' : ''}
-              </span>
-            )}
           </div>
 
-          <div className="flex flex-wrap shrink-0 items-center gap-1.5">
+          <div className="flex flex-wrap shrink-0 items-center gap-2">
             <button
               type="button"
               onClick={handleToggleHideAnalytics}
               aria-pressed={hideAnalytics}
               title="Filter out posthog.com, google-analytics.com, sentry.io, and segment.io"
-              className={`inline-flex items-center gap-1 rounded border px-2 py-1 text-[11px] font-medium transition-colors ${
+              className={`inline-flex items-center gap-1.5 rounded border px-2.5 py-1 text-[11px] font-medium transition-colors ${
                 hideAnalytics
                   ? 'border-[#fafafa] bg-[#fafafa] text-[#09090b]'
                   : 'border-[#27272a] bg-zinc-950 text-zinc-300 hover:bg-zinc-900 hover:text-[#fafafa]'
@@ -794,19 +845,33 @@ function App() {
 
             <button
               type="button"
-              onClick={handleSimulateRequest}
-              title="Simulate a request for testing outside Chrome"
-              className="inline-flex items-center gap-1 rounded border border-[#27272a] bg-zinc-950 px-2 py-1 text-[11px] font-medium text-[#fafafa] hover:bg-zinc-900"
+              onClick={() => handleOpenTester(null)}
+              className="inline-flex items-center gap-1.5 rounded border border-[#27272a] bg-zinc-950 px-2.5 py-1 text-[11px] font-medium text-[#fafafa] hover:bg-zinc-900"
             >
-              <Play className="h-3 w-3" />
-              <span>Simulate Request</span>
+              <Send className="h-3 w-3" />
+              <span>Request Tester</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                if (!isPro) {
+                  setProModalOpen(true);
+                  return;
+                }
+                setMocksDrawerOpen(true);
+              }}
+              className="inline-flex items-center gap-1.5 rounded border border-[#27272a] bg-zinc-950 px-2.5 py-1 text-[11px] font-medium text-zinc-200 hover:bg-zinc-900"
+            >
+              <Layers className="h-3 w-3" />
+              <span>Mocks ({enabledMockCount})</span>
             </button>
 
             <button
               type="button"
               onClick={handleClear}
               title="Clear captured feed"
-              className="inline-flex items-center gap-1 rounded border border-[#27272a] bg-zinc-950 px-2 py-1 text-[11px] font-medium text-zinc-300 hover:bg-zinc-900 hover:text-[#fafafa]"
+              className="inline-flex items-center gap-1 rounded border border-[#27272a] bg-zinc-950 px-2.5 py-1 text-[11px] font-medium text-zinc-300 hover:bg-zinc-900 hover:text-[#fafafa]"
             >
               <Trash2 className="h-3 w-3" />
               <span>Clear</span>
@@ -815,7 +880,7 @@ function App() {
             <button
               type="button"
               onClick={() => setProModalOpen(true)}
-              className={`inline-flex items-center gap-1 rounded border px-2 py-1 text-[11px] font-medium ${
+              className={`inline-flex items-center gap-1 rounded border px-2.5 py-1 text-[11px] font-medium ${
                 isPro
                   ? 'border-[#fafafa] bg-[#fafafa] text-[#09090b]'
                   : 'border-[#27272a] bg-zinc-950 text-zinc-300 hover:bg-zinc-900 hover:text-[#fafafa]'
@@ -828,16 +893,16 @@ function App() {
         </div>
 
         {/* Filter Row */}
-        <div className="mt-2 flex items-center gap-1.5">
+        <div className="mt-2.5 flex items-center gap-2">
           <div className="relative flex-1">
-            <Search className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-500" />
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-500" />
             <input
               type="text"
               value={urlFilter}
               onChange={(e) => setUrlFilter(e.target.value)}
               placeholder="Filter by URL..."
               aria-label="Filter by URL"
-              className="w-full rounded border border-[#27272a] bg-zinc-950 py-1 pl-7 pr-2 font-mono text-xs text-[#fafafa] placeholder:text-zinc-600 focus:border-zinc-500 focus:outline-none"
+              className="w-full rounded border border-[#27272a] bg-zinc-950 py-1.5 pl-8 pr-3 font-mono text-xs text-[#fafafa] placeholder:text-zinc-600 focus:border-zinc-500 focus:outline-none"
             />
           </div>
 
@@ -845,7 +910,7 @@ function App() {
             value={methodFilter}
             onChange={(e) => setMethodFilter(e.target.value)}
             aria-label="Filter by HTTP method"
-            className="rounded border border-[#27272a] bg-zinc-950 px-2 py-1 font-mono text-xs text-[#fafafa] focus:border-zinc-500 focus:outline-none"
+            className="rounded border border-[#27272a] bg-zinc-950 px-2.5 py-1.5 font-mono text-xs text-[#fafafa] focus:border-zinc-500 focus:outline-none"
           >
             {METHOD_OPTIONS.map((m) => (
               <option key={m} value={m} className="bg-[#09090b]">
@@ -862,24 +927,31 @@ function App() {
         <aside
           className={`flex min-h-0 flex-col border-[#27272a] ${
             selectedRequest
-              ? 'h-48 shrink-0 border-b md:h-auto md:w-80 md:border-b-0 md:border-r lg:w-96'
+              ? 'h-52 shrink-0 border-b md:h-auto md:w-80 md:border-b-0 md:border-r lg:w-96'
               : 'flex-1'
           }`}
         >
-          <div className="flex items-center justify-between border-b border-[#27272a] bg-zinc-950/60 px-3 py-1.5 text-[10px] font-medium uppercase tracking-wider text-zinc-500">
+          <div className="flex items-center justify-between border-b border-[#27272a] bg-zinc-950/60 px-4 py-2 text-[10px] font-medium uppercase tracking-wider text-zinc-500">
             <span>Live Feed ({filteredRequests.length})</span>
             <span>Fetch / XHR</span>
           </div>
 
           {filteredRequests.length === 0 ? (
-            <div className="flex flex-1 flex-col items-center justify-center p-6 text-center">
-              <Terminal className="mb-2 h-6 w-6 text-zinc-600" />
+            <div className="flex flex-1 flex-col items-center justify-center p-8 text-center">
+              <Terminal className="mb-3 h-6 w-6 text-zinc-600" />
               <p className="text-xs font-medium text-zinc-300">
                 No network requests captured
               </p>
-              <p className="mt-1 max-w-[240px] text-[11px] text-zinc-500">
-                Trigger fetch/XHR traffic on the active tab or click{' '}
-                <span className="text-zinc-300">Simulate Request</span> to test.
+              <p className="mt-1.5 max-w-[260px] text-[11px] leading-relaxed text-zinc-500">
+                Trigger fetch/XHR traffic on the active tab or open{' '}
+                <button
+                  type="button"
+                  onClick={() => handleOpenTester(null)}
+                  className="text-zinc-300 underline underline-offset-2 hover:text-[#fafafa]"
+                >
+                  Request Tester
+                </button>{' '}
+                to send a request.
               </p>
             </div>
           ) : (
@@ -891,15 +963,18 @@ function App() {
                 const hasBaseline = Boolean(baselines[baselineKey]);
 
                 return (
-                  <li key={req.id}>
+                  <li
+                    key={req.id}
+                    className={`group flex items-stretch transition-colors ${
+                      isSelected
+                        ? 'bg-zinc-900'
+                        : 'bg-[#09090b] hover:bg-zinc-950'
+                    }`}
+                  >
                     <button
                       type="button"
                       onClick={() => setSelectedId(req.id)}
-                      className={`flex w-full flex-col gap-1 px-3 py-2 text-left transition-colors ${
-                        isSelected
-                          ? 'bg-zinc-900'
-                          : 'bg-[#09090b] hover:bg-zinc-950'
-                      }`}
+                      className="flex min-w-0 flex-1 flex-col gap-1 px-4 py-2.5 text-left"
                     >
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex min-w-0 items-center gap-1.5">
@@ -936,6 +1011,25 @@ function App() {
                         </span>
                       )}
                     </button>
+
+                    <div className="flex shrink-0 items-center pr-2.5">
+                      <button
+                        type="button"
+                        title="Edit & Resend in Request Tester"
+                        aria-label="Edit and Resend request"
+                        onClick={() =>
+                          handleOpenTester({
+                            method: req.method,
+                            url: req.url,
+                            headers: req.requestHeaders || {},
+                            body: req.requestBody,
+                          })
+                        }
+                        className="rounded border border-transparent p-1.5 text-zinc-500 opacity-75 transition-opacity hover:border-[#27272a] hover:bg-[#09090b] hover:text-[#fafafa] group-hover:opacity-100"
+                      >
+                        <Send className="h-3 w-3" />
+                      </button>
+                    </div>
                   </li>
                 );
               })}
@@ -947,8 +1041,8 @@ function App() {
         {selectedRequest && (
           <main className="flex min-h-0 flex-1 flex-col bg-[#09090b]">
             {/* Inspector Header + Tabs */}
-            <div className="shrink-0 border-b border-[#27272a] px-3 pt-2">
-              <div className="flex items-center gap-2 pb-2">
+            <div className="shrink-0 border-b border-[#27272a] px-4 pt-3">
+              <div className="flex items-center gap-2 pb-2.5">
                 <span className="rounded border border-[#27272a] bg-zinc-950 px-1.5 py-0.5 font-mono text-[10px] font-semibold">
                   {selectedRequest.method}
                 </span>
@@ -961,13 +1055,71 @@ function App() {
                 <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-zinc-300">
                   {selectedRequest.url}
                 </span>
+
+                {/* Copy As Dropdown (Pro) */}
+                <div ref={copyMenuRef} className="relative shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!isPro) {
+                        setProModalOpen(true);
+                        return;
+                      }
+                      setCopyMenuOpen((v) => !v);
+                    }}
+                    className="inline-flex items-center gap-1 rounded border border-[#27272a] bg-zinc-950 px-2.5 py-1 text-[11px] text-zinc-200 hover:bg-zinc-900"
+                  >
+                    {!isPro && <Lock className="h-3 w-3 text-zinc-400" />}
+                    {copiedAction === 'curl' || copiedAction === 'fetch' ? (
+                      <>
+                        <Check className="h-3 w-3 text-[#22c55e]" />
+                        <span>Copied</span>
+                      </>
+                    ) : (
+                      <>
+                        <span>Copy As</span>
+                        <ChevronDown className="h-3 w-3 text-zinc-400" />
+                      </>
+                    )}
+                  </button>
+
+                  {copyMenuOpen && isPro && (
+                    <div className="absolute right-0 z-30 mt-1 w-40 rounded-md border border-[#27272a] bg-[#09090b] py-1 shadow-lg">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          markCopied('curl', buildCurlCommand(selectedRequest));
+                          setCopyMenuOpen(false);
+                        }}
+                        className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-zinc-200 hover:bg-zinc-900"
+                      >
+                        <Terminal className="h-3.5 w-3.5 text-zinc-400" />
+                        <span>Copy as cURL</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          markCopied(
+                            'fetch',
+                            buildFetchCommand(selectedRequest),
+                          );
+                          setCopyMenuOpen(false);
+                        }}
+                        className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-zinc-200 hover:bg-zinc-900"
+                      >
+                        <FileCode2 className="h-3.5 w-3.5 text-zinc-400" />
+                        <span>Copy as Fetch</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
               </div>
 
-              <div className="flex items-center gap-1">
+              <div className="flex items-center gap-2">
                 <button
                   type="button"
                   onClick={() => setActiveTab('payload')}
-                  className={`inline-flex items-center gap-1.5 border-b-2 px-2.5 py-1.5 text-xs font-medium ${
+                  className={`inline-flex items-center gap-1.5 border-b-2 px-2.5 py-2 text-xs font-medium ${
                     activeTab === 'payload'
                       ? 'border-[#fafafa] text-[#fafafa]'
                       : 'border-transparent text-zinc-500 hover:text-zinc-300'
@@ -980,7 +1132,7 @@ function App() {
                 <button
                   type="button"
                   onClick={() => setActiveTab('types')}
-                  className={`inline-flex items-center gap-1.5 border-b-2 px-2.5 py-1.5 text-xs font-medium ${
+                  className={`inline-flex items-center gap-1.5 border-b-2 px-2.5 py-2 text-xs font-medium ${
                     activeTab === 'types'
                       ? 'border-[#fafafa] text-[#fafafa]'
                       : 'border-transparent text-zinc-500 hover:text-zinc-300'
@@ -997,7 +1149,7 @@ function App() {
                 <button
                   type="button"
                   onClick={() => setActiveTab('diff')}
-                  className={`inline-flex items-center gap-1.5 border-b-2 px-2.5 py-1.5 text-xs font-medium ${
+                  className={`inline-flex items-center gap-1.5 border-b-2 px-2.5 py-2 text-xs font-medium ${
                     activeTab === 'diff'
                       ? 'border-[#fafafa] text-[#fafafa]'
                       : 'border-transparent text-zinc-500 hover:text-zinc-300'
@@ -1014,24 +1166,25 @@ function App() {
             </div>
 
             {/* Tab Content */}
-            <div className="min-h-0 flex-1 overflow-y-auto p-3">
+            <div className="min-h-0 flex-1 overflow-y-auto p-4">
               {activeTab === 'payload' && (
-                <div className="space-y-3">
+                <div className="space-y-4">
                   {/* Search & Actions */}
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <div className="relative min-w-[140px] flex-1">
-                      <Search className="pointer-events-none absolute left-2 top-1/2 h-3 w-3 -translate-y-1/2 text-zinc-500" />
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="relative min-w-[160px] flex-1">
+                      <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3 w-3 -translate-y-1/2 text-zinc-500" />
                       <input
                         type="text"
                         value={payloadSearch}
                         onChange={(e) => setPayloadSearch(e.target.value)}
                         placeholder="Search JSON or headers..."
-                        className="w-full rounded border border-[#27272a] bg-zinc-950 py-1 pl-6 pr-2 font-mono text-[11px] text-[#fafafa] placeholder:text-zinc-600 focus:border-zinc-500 focus:outline-none"
+                        className="w-full rounded border border-[#27272a] bg-zinc-950 py-1.5 pl-7 pr-2.5 font-mono text-[11px] text-[#fafafa] placeholder:text-zinc-600 focus:border-zinc-500 focus:outline-none"
                       />
                     </div>
                     {payloadSearch.trim() && (
                       <span className="font-mono text-[10px] text-zinc-400">
-                        {payloadMatchCount} match{payloadMatchCount === 1 ? '' : 'es'}
+                        {payloadMatchCount} match
+                        {payloadMatchCount === 1 ? '' : 'es'}
                       </span>
                     )}
 
@@ -1043,10 +1196,10 @@ function App() {
                           formattedResponse || selectedRequest.responseBody || '',
                         )
                       }
-                      className="inline-flex items-center gap-1 rounded border border-[#27272a] bg-zinc-950 px-2 py-1 text-[11px] text-zinc-200 hover:bg-zinc-900"
+                      className="inline-flex items-center gap-1.5 rounded border border-[#27272a] bg-zinc-950 px-2.5 py-1.5 text-[11px] text-zinc-200 hover:bg-zinc-900"
                     >
                       {copiedAction === 'json' ? (
-                        <Check className="h-3 w-3" />
+                        <Check className="h-3 w-3 text-[#22c55e]" />
                       ) : (
                         <Copy className="h-3 w-3" />
                       )}
@@ -1055,25 +1208,8 @@ function App() {
 
                     <button
                       type="button"
-                      onClick={() =>
-                        markCopied('curl', buildCurlCommand(selectedRequest))
-                      }
-                      className="inline-flex items-center gap-1 rounded border border-[#27272a] bg-zinc-950 px-2 py-1 text-[11px] text-zinc-200 hover:bg-zinc-900"
-                    >
-                      {copiedAction === 'curl' ? (
-                        <Check className="h-3 w-3" />
-                      ) : (
-                        <Terminal className="h-3 w-3" />
-                      )}
-                      <span>
-                        {copiedAction === 'curl' ? 'Copied' : 'Copy as cURL'}
-                      </span>
-                    </button>
-
-                    <button
-                      type="button"
                       onClick={() => handlePinBaseline(selectedRequest)}
-                      className={`inline-flex items-center gap-1 rounded border px-2 py-1 text-[11px] ${
+                      className={`inline-flex items-center gap-1.5 rounded border px-2.5 py-1.5 text-[11px] ${
                         baselines[selectedEndpointKey]?.responseBody ===
                         selectedRequest.responseBody
                           ? 'border-[#fafafa] bg-[#fafafa] font-medium text-[#09090b]'
@@ -1091,40 +1227,55 @@ function App() {
                   </div>
 
                   {/* Response Body */}
-                  <section className="rounded border border-[#27272a] bg-zinc-950">
-                    <div className="flex items-center justify-between border-b border-[#27272a] px-2.5 py-1.5">
+                  <section className="rounded-md border border-[#27272a] bg-zinc-950">
+                    <div className="flex items-center justify-between border-b border-[#27272a] px-3 py-2">
                       <span className="text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
-                        Response Body
+                        Response Body{' '}
+                        {parsedResponse.ok && isPro && (
+                          <span className="ml-1 font-normal normal-case text-zinc-500">
+                            (click any key to copy path)
+                          </span>
+                        )}
                       </span>
                       <span className="font-mono text-[10px] text-zinc-500">
                         {selectedRequest.duration}ms •{' '}
                         {new Date(selectedRequest.timestamp).toLocaleTimeString()}
                       </span>
                     </div>
-                    <pre className="max-h-72 overflow-auto p-2.5 font-mono text-[11px] leading-relaxed text-[#fafafa]">
-                      {formattedResponse
-                        ? highlightMatches(formattedResponse, payloadSearch)
-                        : '(empty response body)'}
-                    </pre>
+
+                    {parsedResponse.ok ? (
+                      <JsonTreeViewer
+                        value={parsedResponse.value}
+                        searchQuery={payloadSearch}
+                        isPro={isPro}
+                        onRequirePro={() => setProModalOpen(true)}
+                      />
+                    ) : (
+                      <pre className="max-h-72 overflow-auto p-3 font-mono text-[11px] leading-relaxed text-[#fafafa]">
+                        {formattedResponse
+                          ? highlightMatches(formattedResponse, payloadSearch)
+                          : '(empty response body)'}
+                      </pre>
+                    )}
                   </section>
 
                   {/* Request Payload */}
                   {selectedRequest.requestBody && (
-                    <section className="rounded border border-[#27272a] bg-zinc-950">
-                      <div className="border-b border-[#27272a] px-2.5 py-1.5">
+                    <section className="rounded-md border border-[#27272a] bg-zinc-950">
+                      <div className="border-b border-[#27272a] px-3 py-2">
                         <span className="text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
                           Request Payload
                         </span>
                       </div>
-                      <pre className="max-h-48 overflow-auto p-2.5 font-mono text-[11px] leading-relaxed text-[#fafafa]">
+                      <pre className="max-h-48 overflow-auto p-3 font-mono text-[11px] leading-relaxed text-[#fafafa]">
                         {highlightMatches(formattedRequest, payloadSearch)}
                       </pre>
                     </section>
                   )}
 
                   {/* Headers */}
-                  <section className="rounded border border-[#27272a] bg-zinc-950">
-                    <div className="border-b border-[#27272a] px-2.5 py-1.5">
+                  <section className="rounded-md border border-[#27272a] bg-zinc-950">
+                    <div className="border-b border-[#27272a] px-3 py-2">
                       <span className="text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
                         Headers
                       </span>
@@ -1134,7 +1285,7 @@ function App() {
                         ([k, v]) => (
                           <div
                             key={`req-${k}`}
-                            className="grid grid-cols-[120px_1fr] gap-2 px-2.5 py-1"
+                            className="grid grid-cols-[130px_1fr] gap-3 px-3 py-1.5"
                           >
                             <span className="truncate text-zinc-400">
                               req:{highlightMatches(k, payloadSearch)}
@@ -1149,7 +1300,7 @@ function App() {
                         ([k, v]) => (
                           <div
                             key={`res-${k}`}
-                            className="grid grid-cols-[120px_1fr] gap-2 px-2.5 py-1"
+                            className="grid grid-cols-[130px_1fr] gap-3 px-3 py-1.5"
                           >
                             <span className="truncate text-zinc-500">
                               res:{highlightMatches(k, payloadSearch)}
@@ -1160,11 +1311,11 @@ function App() {
                           </div>
                         ),
                       )}
-                      {Object.keys(selectedRequest.requestHeaders || {}).length ===
-                        0 &&
+                      {Object.keys(selectedRequest.requestHeaders || {})
+                        .length === 0 &&
                         Object.keys(selectedRequest.responseHeaders || {})
                           .length === 0 && (
-                          <div className="px-2.5 py-2 text-zinc-500">
+                          <div className="px-3 py-2.5 text-zinc-500">
                             No headers recorded.
                           </div>
                         )}
@@ -1180,9 +1331,9 @@ function App() {
                     onOpenProModal={() => setProModalOpen(true)}
                   />
                 ) : (
-                  <div className="space-y-3">
+                  <div className="space-y-4">
                     {/* Gemini Key & Generate Bar */}
-                    <div className="rounded border border-[#27272a] bg-zinc-950 p-2.5">
+                    <div className="rounded-md border border-[#27272a] bg-zinc-950 p-4">
                       <div className="flex items-center justify-between gap-2">
                         <label
                           htmlFor="gemini-key-input"
@@ -1204,7 +1355,7 @@ function App() {
                         )}
                       </div>
 
-                      <div className="mt-1.5 flex items-center gap-1.5">
+                      <div className="mt-2 flex items-center gap-2">
                         <div className="relative flex-1">
                           <input
                             id="gemini-key-input"
@@ -1218,7 +1369,7 @@ function App() {
                                 ? 'Using env key (override optional)'
                                 : 'AIza...'
                             }
-                            className="w-full rounded border border-[#27272a] bg-[#09090b] py-1 pl-2 pr-7 font-mono text-[11px] text-[#fafafa] placeholder:text-zinc-600 focus:border-zinc-500 focus:outline-none"
+                            className="w-full rounded border border-[#27272a] bg-[#09090b] py-1.5 pl-2.5 pr-8 font-mono text-xs text-[#fafafa] placeholder:text-zinc-600 focus:border-zinc-500 focus:outline-none"
                           />
                           <button
                             type="button"
@@ -1226,7 +1377,7 @@ function App() {
                             aria-label={
                               showGeminiKey ? 'Hide API key' : 'Show API key'
                             }
-                            className="absolute right-1.5 top-1/2 -translate-y-1/2 text-zinc-500 hover:text-[#fafafa]"
+                            className="absolute right-2 top-1/2 -translate-y-1/2 text-zinc-500 hover:text-[#fafafa]"
                           >
                             {showGeminiKey ? (
                               <EyeOff className="h-3.5 w-3.5" />
@@ -1240,9 +1391,9 @@ function App() {
                           type="button"
                           onClick={handleGenerateTypes}
                           disabled={generating}
-                          className="inline-flex shrink-0 items-center gap-1.5 rounded border border-[#fafafa] bg-[#fafafa] px-2.5 py-1 text-[11px] font-medium text-[#09090b] hover:bg-zinc-200 disabled:opacity-50"
+                          className="inline-flex shrink-0 items-center gap-1.5 rounded border border-[#fafafa] bg-[#fafafa] px-3 py-1.5 text-xs font-medium text-[#09090b] hover:bg-zinc-200 disabled:opacity-50"
                         >
-                          <Sparkles className="h-3 w-3" />
+                          <Sparkles className="h-3.5 w-3.5" />
                           <span>
                             {generating
                               ? 'Generating...'
@@ -1252,157 +1403,80 @@ function App() {
                       </div>
 
                       {genError && (
-                        <p className="mt-2 rounded border border-[#27272a] bg-[#09090b] px-2 py-1.5 font-mono text-[11px] text-zinc-300">
+                        <p className="mt-3 rounded border border-[#ef4444]/40 bg-[#ef4444]/10 px-3 py-2 font-mono text-xs text-[#ef4444]">
                           {genError}
                         </p>
                       )}
                     </div>
 
-                    {/* Mock Override Injector */}
-                    <section className="rounded border border-[#27272a] bg-zinc-950 p-2.5">
-                      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#27272a] pb-2">
-                        <div className="flex items-center gap-1.5">
-                          <Zap className="h-3.5 w-3.5 text-[#fafafa]" />
-                          <span className="text-xs font-medium">
-                            Edge-Case Chaos Mock Override
-                          </span>
-                          {currentMock?.enabled && (
-                            <span className="rounded border border-[#27272a] bg-zinc-900 px-1.5 py-0.5 font-mono text-[9px] text-zinc-200">
-                              ACTIVE
+                    {/* Mock Override Launcher */}
+                    <section className="rounded-md border border-[#27272a] bg-zinc-950 p-4">
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div className="min-w-0 space-y-1">
+                          <div className="flex items-center gap-2">
+                            <Zap className="h-3.5 w-3.5 text-[#fafafa]" />
+                            <span className="text-xs font-semibold">
+                              Mock Override &amp; Chaos Faults
                             </span>
-                          )}
+                            {currentMock && (
+                              <span
+                                className={`rounded border px-1.5 py-0.5 font-mono text-[10px] ${
+                                  currentMock.enabled
+                                    ? 'border-[#22c55e]/40 bg-[#22c55e]/10 text-[#22c55e]'
+                                    : 'border-[#27272a] bg-[#09090b] text-zinc-400'
+                                }`}
+                              >
+                                {currentMock.enabled ? 'ACTIVE' : 'PAUSED'}
+                              </span>
+                            )}
+                          </div>
+                          <p className="truncate font-mono text-[11px] text-zinc-400">
+                            {currentMock
+                              ? `${currentMock.method} • ${
+                                  currentMock.networkError
+                                    ? 'Network Error'
+                                    : `HTTP ${currentMock.status}`
+                                }${
+                                  formatDelayLabel(currentMock.delayMs)
+                                    ? ` • +${formatDelayLabel(currentMock.delayMs)}`
+                                    : ''
+                                }`
+                              : 'Configure custom response JSON, latency delay, or fault preset.'}
+                          </p>
                         </div>
 
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <label className="flex items-center gap-1 font-mono text-[10px] text-zinc-400">
-                            <span>Status</span>
-                            <input
-                              type="number"
-                              min={100}
-                              max={599}
-                              value={currentMockStatus}
-                              onChange={(e) =>
-                                handleUpdateMockStatus(
-                                  Number(e.target.value) || 200,
-                                )
-                              }
-                              className="w-14 rounded border border-[#27272a] bg-[#09090b] px-1.5 py-0.5 font-mono text-[11px] text-[#fafafa] focus:border-zinc-500 focus:outline-none"
-                            />
-                          </label>
-
+                        <div className="flex items-center gap-2">
                           <button
                             type="button"
-                            disabled={applyingMock || !canReplaySelected}
-                            onClick={() => handleApplyMock({ replay: true })}
-                            title={
-                              canReplaySelected
-                                ? 'Save mock rule, nudge page refetch hooks, and replay safely'
-                                : `Enable "${selectedMethodUpper} replay" below to replay mutating requests`
-                            }
-                            className={`inline-flex items-center gap-1.5 rounded border px-2.5 py-1 text-[11px] font-medium transition-colors disabled:opacity-40 ${
-                              isSafeReplayMethod
-                                ? 'border-[#fafafa] bg-[#fafafa] text-[#09090b] hover:bg-zinc-200'
-                                : 'border-[#27272a] bg-[#09090b] text-zinc-200 hover:bg-zinc-900'
-                            }`}
+                            onClick={handleOpenMockEditorForSelected}
+                            className="inline-flex items-center gap-1.5 rounded border border-[#fafafa] bg-[#fafafa] px-3 py-1.5 text-xs font-medium text-[#09090b] hover:bg-zinc-200"
                           >
-                            <RotateCw className="h-3 w-3" />
-                            <span>Save &amp; Replay</span>
+                            <Zap className="h-3.5 w-3.5" />
+                            <span>
+                              {currentMock
+                                ? 'Edit Mock Override'
+                                : 'Inject Mock Override'}
+                            </span>
                           </button>
 
-                          <button
-                            type="button"
-                            disabled={applyingMock}
-                            onClick={() => handleApplyMock({ replay: false })}
-                            className={`inline-flex items-center gap-1.5 rounded border px-2.5 py-1 text-[11px] font-medium transition-colors disabled:opacity-40 ${
-                              !isSafeReplayMethod
-                                ? 'border-[#fafafa] bg-[#fafafa] text-[#09090b] hover:bg-zinc-200'
-                                : 'border-[#27272a] bg-[#09090b] text-zinc-300 hover:bg-zinc-900 hover:text-[#fafafa]'
-                            }`}
-                          >
-                            <span>Save Only</span>
-                          </button>
-
-                          {currentMock?.enabled && (
+                          {currentMock && (
                             <button
                               type="button"
-                              disabled={applyingMock}
-                              onClick={() =>
-                                handleApplyMock({ replay: false, disable: true })
-                              }
-                              className="inline-flex items-center gap-1 rounded border border-[#27272a] bg-[#09090b] px-2 py-1 text-[11px] text-zinc-400 hover:bg-zinc-900 hover:text-[#fafafa] disabled:opacity-40"
+                              onClick={() => handleToggleMockById(currentMock.id)}
+                              className="rounded border border-[#27272a] bg-[#09090b] px-2.5 py-1.5 text-xs text-zinc-300 hover:bg-zinc-900 hover:text-[#fafafa]"
                             >
-                              <span>Disable</span>
+                              {currentMock.enabled ? 'Pause' : 'Enable'}
                             </button>
                           )}
                         </div>
                       </div>
-
-                      {!isSafeReplayMethod && (
-                        <label className="mt-2 flex cursor-pointer items-center gap-2 rounded border border-[#27272a] bg-[#09090b] px-2.5 py-1.5 text-[11px] text-zinc-400">
-                          <input
-                            type="checkbox"
-                            checked={forceMutationReplay}
-                            onChange={(e) =>
-                              setForceMutationReplayByKey((prev) => ({
-                                ...prev,
-                                [selectedEndpointKey]: e.target.checked,
-                              }))
-                            }
-                            className="h-3.5 w-3.5 accent-[#fafafa]"
-                          />
-                          <span>
-                            Opt-in: allow replay for{' '}
-                            <code className="text-zinc-200">
-                              {selectedMethodUpper}
-                            </code>{' '}
-                            (disabled by default to prevent accidental
-                            mutations)
-                          </span>
-                        </label>
-                      )}
-
-                      {mockFeedbackByKey[selectedEndpointKey] && (
-                        <p className="mt-2 rounded border border-[#27272a] bg-[#09090b] px-2.5 py-1.5 text-[11px] text-zinc-300">
-                          {mockFeedbackByKey[selectedEndpointKey]}
-                        </p>
-                      )}
-
-                      <div className="mt-2">
-                        <div className="mb-1 flex items-center justify-between">
-                          <span className="font-mono text-[10px] text-zinc-500">
-                            Target: {selectedRequest.method}{' '}
-                            {selectedRequest.url}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => markCopied('mock', currentMockBody)}
-                            className="inline-flex items-center gap-1 text-[10px] text-zinc-400 hover:text-[#fafafa]"
-                          >
-                            {copiedAction === 'mock' ? (
-                              <Check className="h-3 w-3" />
-                            ) : (
-                              <Copy className="h-3 w-3" />
-                            )}
-                            <span>
-                              {copiedAction === 'mock' ? 'Copied' : 'Copy'}
-                            </span>
-                          </button>
-                        </div>
-                        <textarea
-                          value={currentMockBody}
-                          onChange={(e) => handleUpdateMockBody(e.target.value)}
-                          rows={7}
-                          spellCheck={false}
-                          className="w-full rounded border border-[#27272a] bg-[#09090b] p-2 font-mono text-[11px] leading-relaxed text-[#fafafa] focus:border-zinc-500 focus:outline-none"
-                        />
-                      </div>
                     </section>
 
-                    {/* Generated TypeScript & Zod */}
+                    {/* Generated TypeScript, Zod & Chaos Mock */}
                     {currentArtifacts && (
                       <>
-                        <section className="rounded border border-[#27272a] bg-zinc-950">
-                          <div className="flex items-center justify-between border-b border-[#27272a] px-2.5 py-1.5">
+                        <section className="rounded-md border border-[#27272a] bg-zinc-950">
+                          <div className="flex items-center justify-between border-b border-[#27272a] px-3 py-2">
                             <span className="text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
                               TypeScript Interfaces
                             </span>
@@ -1414,10 +1488,10 @@ function App() {
                                   currentArtifacts.typescriptInterface,
                                 )
                               }
-                              className="inline-flex items-center gap-1 text-[10px] text-zinc-400 hover:text-[#fafafa]"
+                              className="inline-flex items-center gap-1 text-[11px] text-zinc-400 hover:text-[#fafafa]"
                             >
                               {copiedAction === 'ts' ? (
-                                <Check className="h-3 w-3" />
+                                <Check className="h-3 w-3 text-[#22c55e]" />
                               ) : (
                                 <Copy className="h-3 w-3" />
                               )}
@@ -1426,13 +1500,13 @@ function App() {
                               </span>
                             </button>
                           </div>
-                          <pre className="max-h-60 overflow-auto p-2.5 font-mono text-[11px] leading-relaxed text-[#fafafa]">
+                          <pre className="max-h-60 overflow-auto p-3 font-mono text-[11px] leading-relaxed text-[#fafafa]">
                             {currentArtifacts.typescriptInterface}
                           </pre>
                         </section>
 
-                        <section className="rounded border border-[#27272a] bg-zinc-950">
-                          <div className="flex items-center justify-between border-b border-[#27272a] px-2.5 py-1.5">
+                        <section className="rounded-md border border-[#27272a] bg-zinc-950">
+                          <div className="flex items-center justify-between border-b border-[#27272a] px-3 py-2">
                             <span className="text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
                               Zod Schema
                             </span>
@@ -1441,10 +1515,10 @@ function App() {
                               onClick={() =>
                                 markCopied('zod', currentArtifacts.zodSchema)
                               }
-                              className="inline-flex items-center gap-1 text-[10px] text-zinc-400 hover:text-[#fafafa]"
+                              className="inline-flex items-center gap-1 text-[11px] text-zinc-400 hover:text-[#fafafa]"
                             >
                               {copiedAction === 'zod' ? (
-                                <Check className="h-3 w-3" />
+                                <Check className="h-3 w-3 text-[#22c55e]" />
                               ) : (
                                 <Copy className="h-3 w-3" />
                               )}
@@ -1453,8 +1527,38 @@ function App() {
                               </span>
                             </button>
                           </div>
-                          <pre className="max-h-60 overflow-auto p-2.5 font-mono text-[11px] leading-relaxed text-[#fafafa]">
+                          <pre className="max-h-60 overflow-auto p-3 font-mono text-[11px] leading-relaxed text-[#fafafa]">
                             {currentArtifacts.zodSchema}
+                          </pre>
+                        </section>
+
+                        <section className="rounded-md border border-[#27272a] bg-zinc-950">
+                          <div className="flex items-center justify-between border-b border-[#27272a] px-3 py-2">
+                            <span className="text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
+                              Generated Chaos Mock JSON
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                markCopied(
+                                  'chaos',
+                                  currentArtifacts.chaosMockJson,
+                                )
+                              }
+                              className="inline-flex items-center gap-1 text-[11px] text-zinc-400 hover:text-[#fafafa]"
+                            >
+                              {copiedAction === 'chaos' ? (
+                                <Check className="h-3 w-3 text-[#22c55e]" />
+                              ) : (
+                                <Copy className="h-3 w-3" />
+                              )}
+                              <span>
+                                {copiedAction === 'chaos' ? 'Copied' : 'Copy'}
+                              </span>
+                            </button>
+                          </div>
+                          <pre className="max-h-60 overflow-auto p-3 font-mono text-[11px] leading-relaxed text-[#fafafa]">
+                            {currentArtifacts.chaosMockJson}
                           </pre>
                         </section>
                       </>
@@ -1469,8 +1573,8 @@ function App() {
                     onOpenProModal={() => setProModalOpen(true)}
                   />
                 ) : (
-                  <div className="space-y-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2 rounded border border-[#27272a] bg-zinc-950 px-2.5 py-2">
+                  <div className="space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-[#27272a] bg-zinc-950 p-3">
                       <div className="min-w-0 flex-1">
                         <span className="block text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
                           Pinned Baseline
@@ -1481,7 +1585,7 @@ function App() {
                             onChange={(e) =>
                               setManualBaselineKey(e.target.value)
                             }
-                            className="mt-1 w-full rounded border border-[#27272a] bg-[#09090b] px-2 py-1 font-mono text-[11px] text-[#fafafa] focus:border-zinc-500 focus:outline-none"
+                            className="mt-1.5 w-full rounded border border-[#27272a] bg-[#09090b] px-2.5 py-1.5 font-mono text-[11px] text-[#fafafa] focus:border-zinc-500 focus:outline-none"
                           >
                             {!activeBaselineKey && (
                               <option value="">
@@ -1495,17 +1599,17 @@ function App() {
                             ))}
                           </select>
                         ) : (
-                          <p className="mt-0.5 text-xs text-zinc-400">
+                          <p className="mt-1 text-xs text-zinc-400">
                             No baseline pinned yet.
                           </p>
                         )}
                       </div>
 
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex items-center gap-2">
                         <button
                           type="button"
                           onClick={() => handlePinBaseline(selectedRequest)}
-                          className="inline-flex items-center gap-1 rounded border border-[#27272a] bg-[#09090b] px-2 py-1 text-[11px] text-[#fafafa] hover:bg-zinc-900"
+                          className="inline-flex items-center gap-1 rounded border border-[#27272a] bg-[#09090b] px-2.5 py-1.5 text-[11px] text-[#fafafa] hover:bg-zinc-900"
                         >
                           <Pin className="h-3 w-3" />
                           <span>Pin Current</span>
@@ -1517,7 +1621,7 @@ function App() {
                             onClick={() =>
                               handleUnpinBaseline(activeBaseline.key)
                             }
-                            className="inline-flex items-center gap-1 rounded border border-[#27272a] bg-[#09090b] px-2 py-1 text-[11px] text-zinc-400 hover:bg-zinc-900 hover:text-[#fafafa]"
+                            className="inline-flex items-center gap-1 rounded border border-[#27272a] bg-[#09090b] px-2.5 py-1.5 text-[11px] text-zinc-400 hover:bg-zinc-900 hover:text-[#fafafa]"
                           >
                             <PinOff className="h-3 w-3" />
                             <span>Unpin</span>
@@ -1527,8 +1631,8 @@ function App() {
                     </div>
 
                     {!activeBaseline ? (
-                      <div className="rounded border border-[#27272a] bg-zinc-950 p-6 text-center">
-                        <GitCompare className="mx-auto mb-2 h-5 w-5 text-zinc-600" />
+                      <div className="rounded-md border border-[#27272a] bg-zinc-950 p-8 text-center">
+                        <GitCompare className="mx-auto mb-2.5 h-5 w-5 text-zinc-600" />
                         <p className="text-xs font-medium text-zinc-300">
                           No baseline pinned for this endpoint
                         </p>
@@ -1540,29 +1644,29 @@ function App() {
                         </p>
                       </div>
                     ) : !diffAnalysis ? null : !diffAnalysis.isJson ? (
-                      <div className="rounded border border-[#27272a] bg-zinc-950 p-3 font-mono text-[11px]">
+                      <div className="rounded-md border border-[#27272a] bg-zinc-950 p-4 font-mono text-[11px]">
                         {diffAnalysis.sameText ? (
                           <p className="text-zinc-300">
                             Non-JSON responses match identically.
                           </p>
                         ) : (
                           <div className="space-y-2">
-                            <div className="rounded border border-[#ef4444]/40 bg-[#ef4444]/10 p-2 text-[#ef4444]">
+                            <div className="rounded border border-[#ef4444]/40 bg-[#ef4444]/10 p-2.5 text-[#ef4444]">
                               - {activeBaseline.responseBody || '(empty)'}
                             </div>
-                            <div className="rounded border border-[#22c55e]/40 bg-[#22c55e]/10 p-2 text-[#22c55e]">
+                            <div className="rounded border border-[#22c55e]/40 bg-[#22c55e]/10 p-2.5 text-[#22c55e]">
                               + {selectedRequest.responseBody || '(empty)'}
                             </div>
                           </div>
                         )}
                       </div>
                     ) : diffAnalysis.entries.length === 0 ? (
-                      <div className="rounded border border-[#27272a] bg-zinc-950 p-4 text-center text-xs text-zinc-400">
+                      <div className="rounded-md border border-[#27272a] bg-zinc-950 p-6 text-center text-xs text-zinc-400">
                         Zero structural or value differences against pinned
                         baseline.
                       </div>
                     ) : (
-                      <div className="space-y-2">
+                      <div className="space-y-3">
                         <div className="flex items-center gap-3 font-mono text-[11px]">
                           <span className="text-[#22c55e]">
                             +
@@ -1602,11 +1706,11 @@ function App() {
                           </span>
                         </div>
 
-                        <ul className="space-y-1.5">
+                        <ul className="space-y-2">
                           {diffAnalysis.entries.map((entry, index) => (
                             <li
                               key={`${entry.path}-${index}`}
-                              className="rounded border border-[#27272a] bg-zinc-950 p-2 font-mono text-[11px]"
+                              className="rounded-md border border-[#27272a] bg-zinc-950 p-3 font-mono text-[11px]"
                             >
                               <div className="flex items-center justify-between gap-2">
                                 <span className="break-all font-semibold text-[#fafafa]">
@@ -1635,18 +1739,18 @@ function App() {
                                 )}
                               </div>
 
-                              <div className="mt-1.5 space-y-1">
+                              <div className="mt-2 space-y-1">
                                 {(entry.kind === 'removed' ||
                                   entry.kind === 'type_changed' ||
                                   entry.kind === 'value_changed') && (
-                                  <div className="break-all rounded border border-[#ef4444]/30 bg-[#ef4444]/10 px-2 py-1 text-[#ef4444]">
+                                  <div className="break-all rounded border border-[#ef4444]/30 bg-[#ef4444]/10 px-2.5 py-1 text-[#ef4444]">
                                     - {entry.beforeValue}
                                   </div>
                                 )}
                                 {(entry.kind === 'added' ||
                                   entry.kind === 'type_changed' ||
                                   entry.kind === 'value_changed') && (
-                                  <div className="break-all rounded border border-[#22c55e]/30 bg-[#22c55e]/10 px-2 py-1 text-[#22c55e]">
+                                  <div className="break-all rounded border border-[#22c55e]/30 bg-[#22c55e]/10 px-2.5 py-1 text-[#22c55e]">
                                     + {entry.afterValue}
                                   </div>
                                 )}
@@ -1685,6 +1789,52 @@ function App() {
           currentLicense={proLicense}
           onClose={() => setProModalOpen(false)}
           onSave={handleSaveProLicense}
+        />
+      )}
+
+      {testerOpen && (
+        <RequestTesterModal
+          open={testerOpen}
+          initialDraft={testerDraft}
+          onClose={() => setTesterOpen(false)}
+          onSend={handleExecuteTesterRequest}
+        />
+      )}
+
+      {mocksDrawerOpen && (
+        <MocksDrawer
+          open={mocksDrawerOpen}
+          mocks={mocks}
+          onClose={() => setMocksDrawerOpen(false)}
+          onToggleMock={handleToggleMockById}
+          onEditMock={(mock) => setEditingMock(mock)}
+          onNewMock={() =>
+            setEditingMock({
+              id: `mock-${Date.now()}`,
+              urlPattern: selectedRequest?.url || 'https://api.example.com/*',
+              method: selectedRequest?.method.toUpperCase() || 'GET',
+              status: 200,
+              delayMs: 0,
+              networkError: false,
+              headers: { 'content-type': 'application/json' },
+              body: '{}',
+              enabled: true,
+              updatedAt: Date.now(),
+            })
+          }
+          onDeleteMock={handleDeleteMockById}
+          onPauseAll={handlePauseAllMocks}
+          onClearAll={handleClearAllMocks}
+          onReloadPage={handleReloadActivePage}
+        />
+      )}
+
+      {editingMock && (
+        <MockOverrideModal
+          open={Boolean(editingMock)}
+          initialMock={editingMock}
+          onClose={() => setEditingMock(null)}
+          onSave={handleSaveMockRule}
         />
       )}
     </>

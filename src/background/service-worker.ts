@@ -1,12 +1,11 @@
 import type {
-  ApplyAndReplayResponse,
   CapturedRequest,
+  ExecuteRequestResult,
   RuntimeMessage,
 } from '../types/workbench';
 
 const MAX_BUFFERED_REQUESTS = 200;
 const requestBuffer: CapturedRequest[] = [];
-const requestTabMap = new Map<string, number>();
 
 function enableSidePanelOnActionClick(): void {
   if (!chrome.sidePanel?.setPanelBehavior) return;
@@ -23,19 +22,7 @@ chrome.runtime.onInstalled.addListener(() => {
   enableSidePanelOnActionClick();
 });
 
-async function resolveTargetTabId(requestId?: string): Promise<number | undefined> {
-  if (requestId && requestTabMap.has(requestId)) {
-    const mappedTabId = requestTabMap.get(requestId);
-    if (mappedTabId !== undefined) {
-      try {
-        await chrome.tabs.get(mappedTabId);
-        return mappedTabId;
-      } catch {
-        requestTabMap.delete(requestId);
-      }
-    }
-  }
-
+async function resolveActiveTabId(): Promise<number | undefined> {
   try {
     const [focusedTab] = await chrome.tabs.query({
       active: true,
@@ -43,7 +30,7 @@ async function resolveTargetTabId(requestId?: string): Promise<number | undefine
     });
     if (focusedTab?.id !== undefined) return focusedTab.id;
   } catch {
-    // Fallback to any active tab
+    // Fallback below
   }
 
   try {
@@ -55,19 +42,13 @@ async function resolveTargetTabId(requestId?: string): Promise<number | undefine
 }
 
 chrome.runtime.onMessage.addListener(
-  (message: RuntimeMessage, sender, sendResponse) => {
+  (message: RuntimeMessage, _sender, sendResponse) => {
     if (!message || typeof message !== 'object') return false;
 
     if (message.type === 'API_WORKBENCH_CAPTURE' && message.payload) {
       requestBuffer.unshift(message.payload);
-      if (sender.tab?.id !== undefined) {
-        requestTabMap.set(message.payload.id, sender.tab.id);
-      }
       if (requestBuffer.length > MAX_BUFFERED_REQUESTS) {
-        const removed = requestBuffer.splice(MAX_BUFFERED_REQUESTS);
-        for (const item of removed) {
-          requestTabMap.delete(item.id);
-        }
+        requestBuffer.length = MAX_BUFFERED_REQUESTS;
       }
       sendResponse({ ok: true });
       return false;
@@ -80,22 +61,35 @@ chrome.runtime.onMessage.addListener(
 
     if (message.type === 'API_WORKBENCH_CLEAR_BUFFER') {
       requestBuffer.length = 0;
-      requestTabMap.clear();
       sendResponse({ ok: true });
       return false;
     }
 
-    if (message.type === 'API_WORKBENCH_APPLY_AND_REPLAY') {
+    if (message.type === 'API_WORKBENCH_RELOAD_TAB') {
       void (async () => {
-        const tabId = await resolveTargetTabId(
-          message.payload.targetRequest?.id,
-        );
+        const tabId = await resolveActiveTabId();
+        if (tabId === undefined) {
+          sendResponse({ ok: false });
+          return;
+        }
+        try {
+          await chrome.tabs.reload(tabId);
+          sendResponse({ ok: true });
+        } catch {
+          sendResponse({ ok: false });
+        }
+      })();
+      return true;
+    }
+
+    if (message.type === 'API_WORKBENCH_EXECUTE_REQUEST') {
+      void (async () => {
+        const tabId = await resolveActiveTabId();
         if (tabId === undefined) {
           sendResponse({
-            ok: true,
-            replayed: false,
-            reason: 'no_active_tab',
-          } satisfies ApplyAndReplayResponse);
+            ok: false,
+            error: 'No active tab available.',
+          } satisfies ExecuteRequestResult);
           return;
         }
 
@@ -103,29 +97,27 @@ chrome.runtime.onMessage.addListener(
           chrome.tabs.sendMessage(
             tabId,
             message,
-            (tabResponse?: ApplyAndReplayResponse) => {
+            (tabResponse?: ExecuteRequestResult) => {
               if (chrome.runtime.lastError) {
                 sendResponse({
-                  ok: true,
-                  replayed: false,
-                  reason: 'tab_unreachable',
-                } satisfies ApplyAndReplayResponse);
+                  ok: false,
+                  error:
+                    'Active tab is unreachable (reload the page or open an http/https tab).',
+                } satisfies ExecuteRequestResult);
                 return;
               }
               sendResponse(
                 tabResponse ?? {
                   ok: true,
-                  replayed: false,
                 },
               );
             },
           );
         } catch {
           sendResponse({
-            ok: true,
-            replayed: false,
-            reason: 'tab_send_failed',
-          } satisfies ApplyAndReplayResponse);
+            ok: false,
+            error: 'Failed to communicate with active tab.',
+          } satisfies ExecuteRequestResult);
         }
       })();
       return true;

@@ -2,7 +2,7 @@ import {
   BRIDGE_SOURCE,
   INTERCEPTOR_SOURCE,
   STORAGE_KEYS,
-  type ApplyAndReplayResponse,
+  type ExecuteRequestResult,
   type MockOverride,
   type RuntimeMessage,
 } from '../types/workbench';
@@ -43,7 +43,7 @@ function syncMocksFromStorage(): void {
   if (window.__API_WORKBENCH_BRIDGE_LOADED__) return;
   window.__API_WORKBENCH_BRIDGE_LOADED__ = true;
 
-  let pendingApplyResolver: ((res: ApplyAndReplayResponse) => void) | null =
+  let pendingExecuteResolver: ((res: ExecuteRequestResult) => void) | null =
     null;
 
   window.addEventListener('message', (event: MessageEvent) => {
@@ -68,13 +68,12 @@ function syncMocksFromStorage(): void {
       return;
     }
 
-    if (event.data.type === 'APPLY_AND_REPLAY_RESULT' && pendingApplyResolver) {
-      const resolve = pendingApplyResolver;
-      pendingApplyResolver = null;
+    if (event.data.type === 'EXECUTE_REQUEST_RESULT' && pendingExecuteResolver) {
+      const resolve = pendingExecuteResolver;
+      pendingExecuteResolver = null;
       resolve(
-        (event.data.payload as ApplyAndReplayResponse) ?? {
+        (event.data.payload as ExecuteRequestResult) ?? {
           ok: true,
-          replayed: false,
         },
       );
       return;
@@ -91,20 +90,20 @@ function syncMocksFromStorage(): void {
         if (
           !message ||
           typeof message !== 'object' ||
-          message.type !== 'API_WORKBENCH_APPLY_AND_REPLAY'
+          message.type !== 'API_WORKBENCH_EXECUTE_REQUEST'
         ) {
           return false;
         }
 
         const timeoutId = window.setTimeout(() => {
-          if (pendingApplyResolver) {
-            const resolve = pendingApplyResolver;
-            pendingApplyResolver = null;
-            resolve({ ok: true, replayed: false, reason: 'interceptor_timeout' });
+          if (pendingExecuteResolver) {
+            const resolve = pendingExecuteResolver;
+            pendingExecuteResolver = null;
+            resolve({ ok: true });
           }
-        }, 300);
+        }, 10000);
 
-        pendingApplyResolver = (result) => {
+        pendingExecuteResolver = (result) => {
           window.clearTimeout(timeoutId);
           sendResponse(result);
         };
@@ -113,15 +112,18 @@ function syncMocksFromStorage(): void {
           window.postMessage(
             {
               source: BRIDGE_SOURCE,
-              type: 'API_WORKBENCH_APPLY_AND_REPLAY',
+              type: 'EXECUTE_REQUEST',
               payload: message.payload,
             },
             '*',
           );
         } catch {
           window.clearTimeout(timeoutId);
-          pendingApplyResolver = null;
-          sendResponse({ ok: false, replayed: false, reason: 'post_failed' });
+          pendingExecuteResolver = null;
+          sendResponse({
+            ok: false,
+            error: 'Failed to dispatch request to page.',
+          });
         }
 
         return true;
