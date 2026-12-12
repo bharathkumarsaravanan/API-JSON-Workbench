@@ -10,7 +10,7 @@ import {
 import type { WebRoute } from '../types/workbench';
 import { DODO_CHECKOUT_URL, IS_DEV_BUILD } from '../utils/license';
 
-const IS_CHROME_STORE_LIVE = false;
+const IS_CHROME_STORE_LIVE = true;
 const CHROME_STORE_URL =
   'https://chromewebstore.google.com/detail/kiedkmclcnejahfgpioleffjgfghncfk';
 
